@@ -1,0 +1,20 @@
+Source: nft-droplog
+Section: net
+Priority: optional
+Maintainer: rungekutta1942 <79603449+rungekutta1942@users.noreply.github.com>
+Build-Depends: debhelper-compat (= 13)
+Standards-Version: 4.7.2
+Rules-Requires-Root: no
+Homepage: https://github.com/rungekutta1942/nft-droplog
+
+Package: nft-droplog
+Architecture: amd64 arm64
+Depends: systemd (>= 253), ${misc:Depends}
+Recommends: nftables
+Suggests: sqlite3
+Description: records of packets dropped by nftables
+ Receives the packets that an nftables ruleset logs to NFLOG, exports counters
+ for Prometheus and stores the packets, grouped into flows, in one SQLite
+ database for each day.
+ .
+ The log rules are up to the administrator.

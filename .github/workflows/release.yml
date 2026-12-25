@@ -1,0 +1,24 @@
+name: Release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: stable
+      - run: go test ./...
+      - run: sudo apt-get update && sudo apt-get install -y debhelper
+      - run: contrib/release.sh "${GITHUB_REF_NAME#v}"
+      - name: Publish
+        run: |
+          case $GITHUB_REF_NAME in *-*) pre=--prerelease ;; *) pre= ;; esac
+          gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes $pre \
+            dist/*.deb dist/*.tar.gz dist/SHA256SUMS

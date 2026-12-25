@@ -1,4 +1,10 @@
 /nft-droplog
 /dist/
+/debian/*
+!/debian/control
+!/debian/copyright
+!/debian/nft-droplog.postrm
+!/debian/rules
+!/debian/source
 /result
 /result-*

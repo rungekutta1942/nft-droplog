@@ -67,7 +67,7 @@ let
       udp dport & 1 == 1 ${log 101} drop
       ${log 100} drop'';
     capped = ''
-      limit rate 20000/second burst 1000 packets ${log 100}
+      limit rate 200000/second burst 5000 packets ${log 100}
       drop'';
   };
 in
