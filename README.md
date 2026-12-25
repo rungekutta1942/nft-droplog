@@ -1,52 +1,29 @@
 # nft-droplog
 
-Records the packets that an nftables ruleset drops. `nft-droplog` receives them through NFLOG, exports counters for Prometheus and stores the packets in SQLite, grouped into flows. It replaces a combination of ulogd, a database and a separate exporter (see [Comparison with ulogd](#comparison-with-ulogd)).
+Shows what an nftables firewall drops. `nft-droplog` counts the dropped packets for Prometheus and stores their addresses and ports in SQLite databases.
 
-Each log rule names a reason, such as `geoip` or `default`, as its log prefix. The metrics count dropped packets by reason, interface, source country, protocol and destination port. The databases also contain the addresses, ports, TCP flags and ICMP types.
+The metrics answer questions such as how many packets are dropped, by which rule and from which countries. The databases show the details, for example which address scanned the host last night and which ports it tried.
 
-`nft-droplog` only observes. It does not modify the ruleset, and the kernel drops packets in the same way whether or not the daemon is running.
+## How it works
 
-## Flows
+1. A rule in the nftables ruleset logs a packet before dropping it. The rule sends the log data to an NFLOG group, which is a numbered channel from the kernel to a program.
+2. `nft-droplog` receives the headers of the packet, the interface and the log prefix of the rule. The prefix is the *reason* for the drop, for example `ssh` or `blocklist`.
+3. The daemon increases the counters for Prometheus and adds the packet to a flow in memory.
+4. Every 5 minutes, it writes the flows to a SQLite database. Each day has its own file.
 
-Packets with the same reason, interface, source, destination, protocol and destination port are stored as one row for each minute. The row contains the number of packets and bytes and the times of the first and last packet. The times of the packets in between and the source ports of all packets but the first are not stored.
+A *flow* consists of the packets that arrive within the same minute and have the same reason, interface, source, destination, protocol and destination port. It is stored as one row with the number of packets and bytes, and the times of the first and last packet. A source that sends 10,000 packets to one port in a minute therefore uses one row instead of 10,000.
 
-Flows are collected in memory and written to disk every 5 minutes. A flood therefore makes each write larger, but does not cause more writes. If the system crashes, the flows since the last write are lost. A normal shutdown writes them first.
-
-## Comparison with ulogd
-
-ulogd can record the same packets in SQLite, but it has no metrics endpoint and does not limit the size of its database. A comparable setup therefore needs an exporter that reads the database, and a job that rotates it. `nft-droplog` differs from such a setup in these respects:
-
-- **One service.** Capture, metrics, storage and the deletion of old databases are in a single daemon with one configuration file.
-- **Few writes.** The SQLite output of ulogd commits every packet in a separate transaction. On disk, this limits the capture to a few hundred packets per second, unless the database is in RAM. `nft-droplog` writes once every 5 minutes, regardless of the packet rate, so the databases can be on disk.
-- **Metrics that do not depend on the database.** Packets are counted when they arrive. A scrape does not query the database, and the counters remain correct if the disk is full.
-- **Higher throughput.** The daemon can record a flood of about a million packets per second (see the table below).
-- **Visible losses.** If the kernel discards records, `nft_droplog_records_lost_total` shows how many.
-- **Source countries.** The country of the source address is a metric label and a database column.
-
-ulogd is the better choice if you need every packet as a separate record, other outputs such as PCAP, JSON or PostgreSQL, or connection tracking events.
-
-The flood test of this repository sends UDP packets from forged addresses on four CPUs of a virtual machine. ulogd had its database in RAM. The absolute numbers depend on the hardware:
-
-| Logging | Dropped by the kernel | Recorded | Records lost |
-|---|---|---|---|
-| None | 3.0 million/s | | |
-| ulogd | 1.4 million/s | 87,000/s | 94% |
-| `nft-droplog` | 1.0 million/s | 1.0 million/s | 0% |
-| `nft-droplog`, with a limit of 200,000/s | 2.4 million/s | 196,000/s | 0% |
-
-The kernel creates a record for each logged packet and queues it for the program that receives the group. If the program reads too slowly, the queue fills up and the kernel discards further records. *Records lost* is the share of records that were discarded in this way. The packets themselves are dropped by the firewall in any case, but the lost ones are missing from the metrics and the database.
-
-Packets that exceed the limit in the last row are not logged, so no record is created for them and they do not count as lost. A named counter in the ruleset still counts them.
-
-Without a limit, the kernel drops fewer packets per second with `nft-droplog` than with ulogd, because it delivers more records. The section [Rate limit](#rate-limit) describes how to avoid this.
+The daemon has no influence on the firewall. The ruleset drops the same packets whether or not the daemon is running.
 
 ## Requirements
 
 - Linux with nftables
 - systemd 253 or later, for example Debian 13
-- An NFLOG group that no other program receives. Only one process can receive a group, so ulogd must use a different one.
+- An NFLOG group that no other program uses, because only one program can receive a group. The default is group 100.
 
-## Installation on Debian
+## Installation
+
+### Debian
 
 Download the package for your architecture (`amd64` or `arm64`) from the [releases page](https://github.com/rungekutta1942/nft-droplog/releases) and install it:
 
@@ -54,23 +31,9 @@ Download the package for your architecture (`amd64` or `arm64`) from the [releas
 sudo apt install ./nft-droplog_*_amd64.deb
 ```
 
-Add log rules to `/etc/nftables.conf` as described under [Log rules](#log-rules), and load the ruleset. The default configuration receives NFLOG group 100. To change it, edit `/etc/nft-droplog.toml` and validate the file with `nft-droplog check`.
+Then continue with [Configuration](#configuration). To upgrade, install the newer package in the same way. `apt remove` keeps the databases, and `apt purge` deletes them.
 
-Then start the service:
-
-```sh
-sudo systemctl enable --now nft-droplog.service
-```
-
-Verify that the daemon receives records. The counter increases within about a second of a logged packet:
-
-```sh
-curl -s http://localhost:9101/metrics | grep nft_droplog_records_total
-```
-
-To upgrade, install the newer package in the same way. `apt purge` deletes the databases, and `apt remove` keeps them.
-
-## Installation on NixOS
+### NixOS
 
 Add the flake as an input:
 
@@ -78,7 +41,7 @@ Add the flake as an input:
 inputs.nft-droplog.url = "github:rungekutta1942/nft-droplog/v0.1.0";
 ```
 
-Import the module in the machine's configuration. `settings` accepts the same keys as [`example.toml`](example.toml) and is validated at build time.
+Import the module in the configuration of the machine. `settings` accepts the same keys as [`example.toml`](example.toml) and is validated at build time. The module also starts the service, so only the [log rules](#log-rules) remain to be added.
 
 ```nix
 imports = [ inputs.nft-droplog.nixosModules.default ];
@@ -89,9 +52,9 @@ services.nft-droplog = {
 };
 ```
 
-## Installation on other distributions
+### Other distributions
 
-Download the archive for your architecture and `SHA256SUMS` from the [releases page](https://github.com/rungekutta1942/nft-droplog/releases), install the files as shown below, and then continue with the configuration steps for Debian.
+Download the archive for your architecture and `SHA256SUMS` from the [releases page](https://github.com/rungekutta1942/nft-droplog/releases) and install the files:
 
 ```sh
 sha256sum --check --ignore-missing SHA256SUMS
@@ -103,19 +66,43 @@ sudo install -m 644 systemd/nft-droplog.service /etc/systemd/system/
 sudo systemctl daemon-reload
 ```
 
+## Configuration
+
+1. Add log rules to the ruleset, as described under [Log rules](#log-rules), and load it.
+2. Edit `/etc/nft-droplog.toml` if the defaults do not suit you. The comments in the file describe each setting. Validate the file with `nft-droplog check`.
+3. Start the service:
+
+   ```sh
+   sudo systemctl enable --now nft-droplog.service
+   ```
+
+4. Verify that the daemon receives packets. This counter increases within about a second of a logged packet:
+
+   ```sh
+   curl -s http://localhost:9101/metrics | grep nft_droplog_records_total
+   ```
+
+After a later change to `/etc/nft-droplog.toml`, restart the service.
+
 ## Log rules
 
-Add a `log` statement with a `group` to each rule whose packets you want to record:
+Add a `log` statement to each rule whose packets you want to see:
 
 ```
 ip saddr @blocklist log prefix "blocklist" group 100 snaplen 64 drop
 ```
 
-The prefix becomes the `reason` label of the metrics, so keep it short and stable. `snaplen 64` limits the copy to the headers.
+- `prefix` is the reason that appears in the metrics and databases. Keep it short, and do not change it later, because a new prefix starts a new time series.
+- `group` is the NFLOG group. It must be listed under `groups` in `/etc/nft-droplog.toml`.
+- `snaplen 64` passes on only the first 64 bytes of the packet, which normally contain all headers.
 
 ### Example ruleset
 
-This ruleset for a web server records three reasons: packets from a blocklist, SSH connections from outside the management network, and everything else that no rule accepts. The example output in the following sections was recorded with this ruleset. All addresses are from the ranges reserved for documentation, and the countries are made up.
+This ruleset is for a web server that accepts HTTPS from everywhere and SSH only from the network 192.0.2.0/24. It logs with three reasons:
+
+- `blocklist`: packets from the addresses in a blocklist
+- `ssh`: SSH connections from any other network
+- `default`: everything else that no rule accepts
 
 ```
 table inet filter {
@@ -144,17 +131,22 @@ table inet filter {
 }
 ```
 
+The last two rules work as a pair, which the next section explains. The example output further down was recorded with this ruleset. Its addresses are reserved for documentation, and the countries are made up.
+
 ### Rate limit
 
-Logging takes CPU time in the kernel for every packet. During a flood, unlimited logging can reduce the rate at which the kernel drops packets by more than half. The last two rules of the example prevent this: the first one logs at most 200,000 packets per second, and the second one drops every packet.
+Logging a packet takes the kernel longer than dropping it. If a flood of packets matches a rule that logs every packet, the firewall can handle less than half as many packets as without logging.
 
-The limit is part of the ruleset. `nft-droplog` has no setting for it, because a limit in the daemon would apply only after the kernel has created the record.
+Limit the logging in every rule that a flood can match. This takes two rules, as at the end of the example:
 
-- Put the limit in a rule of its own, before the rule that drops the packet. In the drop rule itself, it would let the packets that exceed the limit continue to the next rule.
-- Add a limit to each rule that a flood can match. Each limit applies only to its own rule.
-- Reduce the limit if `nft_droplog_records_lost_total` increases during a flood.
+```
+limit rate 200000/second burst 5000 packets log prefix "default" group 100 snaplen 64
+counter name dropped_default drop
+```
 
-Packets that exceed the limit are in neither the metrics nor the databases. The named counter includes them:
+The first rule logs up to 200,000 packets per second. The second rule drops every packet, whether it was logged or not. The two must remain separate: in a single rule, the limit would also apply to `drop`, and a packet above the limit would continue to the next rule instead of being dropped.
+
+Packets above the limit are missing from the metrics and the databases. To know the total, the second rule counts every packet in a counter named `dropped_default`:
 
 ```console
 $ sudo nft list counter inet filter dropped_default
@@ -165,30 +157,39 @@ table inet filter {
 }
 ```
 
-If the counter increases faster than the sum of `nft_droplog_packets_total{reason="default"}`, the limit was exceeded or records were lost.
-
 ## Prometheus metrics
 
-The endpoint is `http://localhost:9101/metrics`. Set `listen` to make it reachable from other machines. It has no authentication.
+The metrics are available at `http://localhost:9101/metrics`. To allow access from other machines, change `listen` in the configuration file. The endpoint has no authentication, so restrict access to it in the firewall.
+
+These metrics describe the dropped packets:
 
 | Metric | Description |
 |---|---|
-| `nft_droplog_packets_total{reason,interface,country,country_name,proto,family}` | Dropped packets |
-| `nft_droplog_bytes_total{reason,interface,country,country_name,proto,family}` | Dropped bytes |
-| `nft_droplog_port_packets_total{interface,proto,port}` | Dropped packets by destination port |
-| `nft_droplog_records_total{group}` | Records received from the kernel |
-| `nft_droplog_records_lost_total{group}` | Records that the kernel discarded because the daemon was too slow |
-| `nft_droplog_flows` | Flows in memory |
-| `nft_droplog_packets_combined_total` | Packets stored without addresses and ports |
-| `nft_droplog_packets_discarded_total` | Packets that are in the metrics but were not stored |
-| `nft_droplog_last_commit_timestamp_seconds` | Time of the last successful write |
-| `nft_droplog_country_ranges` | Number of address ranges in the country data |
+| `nft_droplog_packets_total` | Packets, by `reason`, `interface`, `country`, `country_name`, `proto` and `family` (`ipv4` or `ipv6`) |
+| `nft_droplog_bytes_total` | Bytes, with the same labels |
+| `nft_droplog_port_packets_total` | Packets by `interface`, `proto` and destination `port` |
 
-The first scrape of a new series returns 0, and the next one returns the actual value. `rate()` and `increase()` would otherwise miss the packets that created the series.
+Ports from 1024 up are combined under `port="other"`, except for a list of commonly probed ports, which the setting `ports` can replace. This limits the number of time series.
+
+These metrics describe the daemon itself. The last column shows what to look for:
+
+| Metric | Description | Expected |
+|---|---|---|
+| `nft_droplog_records_total` | Logged packets received from the kernel, by `group` | Increases |
+| `nft_droplog_records_lost_total` | Logged packets that the daemon could not receive in time, by `group` | 0 |
+| `nft_droplog_flows` | Flows in memory that are not written yet | Below `max_flows` |
+| `nft_droplog_packets_combined_total` | Packets stored without addresses and ports, because too many flows were in memory | 0 |
+| `nft_droplog_packets_discarded_total` | Packets that were counted but could not be stored | 0 |
+| `nft_droplog_last_commit_timestamp_seconds` | Time of the last successful write | At most 5 minutes ago, or 0 before the first write |
+| `nft_droplog_country_ranges` | Number of address ranges in the [country data](#country-data) | Above 0 if country data is configured |
+
+[Overload and failures](#overload-and-failures) describes the situations in which these values differ from the expected ones.
+
+A new time series starts at 0 in the first scrape and has its actual value from the second scrape on. Prometheus calculates rates from the difference between two scrapes and would otherwise miss the first packets.
 
 ### Example output
 
-An excerpt of the output for the example ruleset, without the byte counters and most of the ports:
+This is an excerpt for the example ruleset, without the byte counters and most of the ports:
 
 ```console
 $ curl -s http://localhost:9101/metrics | grep ^nft_droplog
@@ -212,6 +213,8 @@ nft_droplog_records_lost_total{group="100"} 0
 nft_droplog_records_total{group="100"} 618
 ```
 
+The first `packets_total` line shows that 27 TCP packets from Brazil were dropped because their source was in the blocklist.
+
 ### PromQL examples
 
 | Question | PromQL |
@@ -223,7 +226,7 @@ nft_droplog_records_total{group="100"} 618
 
 ### Alert examples
 
-The threshold of the first alert depends on the normal traffic of the host. The job name in the last alert must match the scrape configuration.
+Adapt the threshold of the first alert to the normal traffic of the host, and the job name in the last alert to your scrape configuration.
 
 ```yaml
 groups:
@@ -232,7 +235,7 @@ groups:
       - alert: FirewallDropRateHigh
         expr: sum by (instance, reason) (rate(nft_droplog_packets_total[1m])) > 100
         for: 2m
-      # The kernel discarded records, so the metrics are too low.
+      # The daemon missed logged packets, so the other metrics are too low.
       - alert: DropRecordsLost
         expr: rate(nft_droplog_records_lost_total[5m]) > 0
         for: 5m
@@ -248,30 +251,36 @@ groups:
 
 ## Databases
 
-The databases are in `/var/lib/nft-droplog`, one for each day in local time, and only root can read them. `systemctl reload` writes the flows in memory to disk and returns when they are available:
+The databases are in `/var/lib/nft-droplog`, and only root can read them. The file for 25 December 2026 is `drops-2026-12-25.db`. Days follow local time.
+
+The newest flows are still in memory. This command writes them to disk at once and returns when they can be queried:
 
 ```sh
 sudo systemctl reload nft-droplog.service
 ```
 
+Each database has one table, `drops`, with one row for each flow:
+
 | Column | Description |
 |---|---|
 | `first_ms`, `last_ms` | Time of the first and last packet, in milliseconds since the Unix epoch |
-| `packets`, `bytes` | Number of packets, and the sum of their IP datagram lengths |
+| `packets`, `bytes` | Number of packets, and the sum of their sizes including the IP header |
 | `reason` | Log prefix of the rule |
-| `interface` | Interface on which the packets arrived, empty for drops in the output hook |
+| `interface` | Interface on which the packets arrived, empty for packets sent by the host itself |
 | `country` | Country code of the source address |
-| `proto` | Protocol name, or its number if it has no name here |
-| `src`, `dst` | Addresses, NULL if the flow table was full |
+| `proto` | Protocol: `tcp`, `udp`, `icmp`, `icmpv6`, `igmp`, `gre` or the protocol number |
+| `src`, `dst` | Source and destination address |
 | `sport` | Source port of the first packet |
 | `dport` | Destination port |
 | `icmp_type`, `icmp_code` | ICMP or ICMPv6 type and code |
 | `tcp_flags` | All TCP flags that occurred in the flow |
-| `mac` | Source MAC address of the first packet, NULL if the interface has no link-layer addresses, such as PPP or WireGuard |
+| `mac` | Source MAC address of the first packet |
 
-The MAC address is that of the previous hop. It identifies the sender only if the sender is on a directly connected network. Packets from the internet have the address of the provider's gateway. The column is therefore mainly useful for internal interfaces, for example to find the device that sends from a forged IP address.
+Columns that do not apply to a packet are NULL, for example the ports of an ICMP packet. The addresses and ports are also NULL if there were too many flows to store them (see [Overload and failures](#overload-and-failures)).
 
-Databases are deleted after 90 days, or earlier if they exceed 4 GB in total. Both limits are configurable under `[store]`.
+The MAC address belongs to the device that sent the packet on the directly connected network. For packets from the internet, this is the router of the provider and not the original sender. The column is therefore mainly useful on internal networks, for example to find the device that sends from a forged IP address. It is NULL on interfaces without MAC addresses, such as PPP and WireGuard.
+
+Databases are deleted when they are older than 90 days or when all of them together exceed 4 GB, oldest first. Both limits are configurable.
 
 ### SQL examples
 
@@ -332,25 +341,53 @@ $ for db in $(sudo sh -c 'ls /var/lib/nft-droplog/drops-*.db'); do
 
 ## Country data
 
-Without country data, every country is `unknown`. `nft-droplog` reads the format of [geoip-nft](https://github.com/rungekutta1942/geoip-nft), which downloads the free database of DB-IP. If `geoip-nft` is installed and has fetched its data, set the following and restart the service:
+By default, every country is `unknown`. To show countries, install [geoip-nft](https://github.com/rungekutta1942/geoip-nft), which downloads the free address database of DB-IP. After it has fetched its data, add this line to `/etc/nft-droplog.toml` above `[store]`, and restart the service:
 
 ```toml
 ranges_file = "/run/nft-droplog/geoip-nft/ranges.csv"
 ```
 
-The systemd unit makes the data available under that path. New data is loaded within one commit interval, without a restart.
+The systemd unit makes the data of `geoip-nft` available under that path. `nft-droplog` loads new data within 5 minutes, without a restart.
 
-## Behaviour under load
+## Overload and failures
 
-| Condition | Effect |
+The daemon uses at most two CPU cores and 512 MB of memory. It handles overload and failures as follows:
+
+| Situation | Effect |
 |---|---|
-| More than `max_flows` flows between two writes | Further flows are combined by reason, interface, country and protocol. The metrics remain complete. |
-| A flood matches one rule | Its flows use at most half of `max_flows`, so packets with other reasons are still stored in full. |
-| The daemon is too slow | The kernel discards records and `nft_droplog_records_lost_total` increases. |
-| The disk is full or fails | Flows stay in memory and are written when the disk is available again. |
+| More than 100,000 flows between two writes (`max_flows`) | Further packets are stored without addresses and ports. The metrics are not affected. |
+| A flood matches one rule | The flows of one reason can use only half of `max_flows`, so packets with other reasons are still stored in full. |
+| Packets arrive faster than the daemon can receive them | The excess packets are missing from the metrics and the databases, and `nft_droplog_records_lost_total` counts them. The firewall still drops them. |
+| The disk is full or fails | The flows stay in memory and are written when the disk is available again. The metrics are not affected. |
+| The host crashes | The flows since the last write are lost. A normal shutdown writes them first. |
 | A database is damaged | The file is renamed, and a new one is created. |
 
-The daemon uses at most two CPU cores and 512 MB of memory. With the default settings, a permanent flood from forged addresses can fill about 3 GB a day, and the size limit then deletes older databases early.
+A flood makes each write larger, but does not cause more writes. With the default settings, a permanent flood from forged addresses can fill about 3 GB a day, and older databases are then deleted before the 90 days have passed.
+
+### Throughput
+
+The flood test of this repository sends UDP packets from forged addresses, on four CPUs of a virtual machine, to a firewall that drops all of them. The absolute numbers depend on the hardware:
+
+| Setup | Packets dropped per second | Packets recorded per second |
+|---|---|---|
+| No logging | 3.0 million | none |
+| ulogd, with its database in RAM | 1.4 million | 87,000 |
+| `nft-droplog` without a rate limit | 1.0 million | 1.0 million |
+| `nft-droplog` with a rate limit of 200,000 per second | 2.4 million | 196,000 |
+
+The more packets are recorded, the more time the kernel spends on logging, and the fewer packets it can drop. With the [rate limit](#rate-limit), the firewall retains most of its capacity.
+
+## Comparison with ulogd
+
+ulogd is the usual program for receiving NFLOG packets and can also store them in SQLite. Compared with it, `nft-droplog` has these advantages:
+
+- It exports metrics. ulogd needs a separate exporter that reads the database.
+- It writes to disk once every 5 minutes. The SQLite output of ulogd writes each packet in a transaction of its own, which limits it to a few hundred packets per second unless the database is in RAM.
+- It records more packets during a flood, as shown under [Throughput](#throughput), and reports how many it missed.
+- It deletes old databases. With ulogd, this needs a separate job.
+- It adds the country of the source address.
+
+Use ulogd if you need each packet as a separate row, other output formats such as PCAP, JSON or PostgreSQL, or connection tracking events. Both can run at the same time with different NFLOG groups.
 
 ## Security
 
