@@ -92,9 +92,12 @@ func parseIPv6(b []byte) packet {
 		if len(rest) < 8 {
 			return p
 		}
+		// RFC 8200, section 4: the length is in 8-byte units, minus 1.
 		size := (int(rest[1]) + 1) * 8
 		switch p.Proto {
 		case protoFragment:
+			// RFC 8200, section 4.5: the fragment header has a fixed size. Only the
+			// first fragment, at offset 0, contains the transport header.
 			size = 8
 			if binary.BigEndian.Uint16(rest[2:])&0xfff8 != 0 {
 				p.Proto = rest[0]
@@ -161,6 +164,7 @@ func protoName(proto uint8) string {
 	return strconv.Itoa(int(proto))
 }
 
+// tcpFlagNames is indexed by the position of the bit, from the lowest.
 var tcpFlagNames = [...]string{"FIN", "SYN", "RST", "PSH", "ACK", "URG", "ECE", "CWR"}
 
 func tcpFlagString(flags uint8) string {

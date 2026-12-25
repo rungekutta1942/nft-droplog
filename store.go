@@ -72,7 +72,10 @@ func (s *store) commit(flows []*flow) (unwritten []*flow, err error) {
 	return unwritten, err
 }
 
+// writeDay writes flows to the database of one day. It replaces a database that is
+// damaged or has another schema version, and keeps the old file.
 func (s *store) writeDay(day string, flows []*flow) error {
+	// The flows come from a map and therefore have a random order.
 	sort.Slice(flows, func(i, j int) bool { return flows[i].First.Before(flows[j].First) })
 
 	path := filepath.Join(s.dir, "drops-"+day+".db")
@@ -93,6 +96,8 @@ func (s *store) writeDay(day string, flows []*flow) error {
 
 var errSchemaVersion = errors.New("database has another schema version")
 
+// unusable reports whether the error means that no later commit to the same
+// database can succeed.
 func unusable(err error) bool {
 	if errors.Is(err, errSchemaVersion) {
 		return true
@@ -101,7 +106,7 @@ func unusable(err error) bool {
 	if !errors.As(err, &e) {
 		return false
 	}
-	primary := e.Code() & 0xff
+	primary := e.Code() & 0xff // the higher bits hold the extended result code
 	return primary == sqlite3.SQLITE_CORRUPT || primary == sqlite3.SQLITE_NOTADB
 }
 
@@ -118,7 +123,8 @@ func write(path string, flows []*flow) (err error) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 
-	// The timeout lets a query that is reading the database finish.
+	// The timeout lets a query that is reading the database finish. An immediate
+	// transaction takes the write lock before it checks the schema.
 	options := url.Values{"_pragma": {"busy_timeout(10000)"}, "_txlock": {"immediate"}}
 	db, err := sql.Open("sqlite", (&url.URL{Scheme: "file", Path: path, RawQuery: options.Encode()}).String())
 	if err != nil {
@@ -148,6 +154,8 @@ func write(path string, flows []*flow) (err error) {
 	return tx.Commit()
 }
 
+// prepareSchema creates the table in a new database and checks the schema version
+// of an existing one.
 func prepareSchema(ctx context.Context, tx *sql.Tx) error {
 	var version, tables int
 	err := tx.QueryRowContext(ctx, "SELECT (SELECT user_version FROM pragma_user_version), (SELECT count(*) FROM sqlite_schema)").Scan(&version, &tables)

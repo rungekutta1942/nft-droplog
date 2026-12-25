@@ -36,7 +36,9 @@ type flow struct {
 	SPort       uint16 // of the first packet
 	MAC         string // of the first packet
 
-	counters counters // not set in a combined flow, whose packets differ in port
+	// Kept here so that a further packet of the flow is counted without a lookup.
+	// Not set in a combined flow, whose packets differ in port.
+	counters counters
 }
 
 func (f *flow) merge(g *flow) {
@@ -51,10 +53,10 @@ func (f *flow) merge(g *flow) {
 	f.TCPFlags |= g.TCPFlags
 }
 
-// flowTable collects flows between two commits.
+// flowTable collects flows between two commits. All captures share it.
 type flowTable struct {
 	interval time.Duration
-	max      int
+	max      int // applies separately to flows that are combined and to those that are not
 	country  func(netip.Addr) string
 	stats    *stats
 
@@ -120,6 +122,8 @@ func (t *flowTable) add(r *record) {
 		counters: t.stats.counters(r, country),
 	}
 	f.counters.add(p.Length)
+	// A flow without room is combined and loses its address. Not formatting it
+	// saves an allocation for each packet of a flood.
 	if t.hasRoom(r.Reason) {
 		f.MAC = net.HardwareAddr(r.MAC).String()
 	}
@@ -133,6 +137,8 @@ func (t *flowTable) hasRoom(reason string) bool {
 	return len(t.flows)-t.combined < t.max && t.perReason[reason] < (t.max+1)/2
 }
 
+// place puts a flow in the table. It merges the flow with an existing one that has
+// the same key, and combines it if there is no room.
 func (t *flowTable) place(f flow) {
 	if old, ok := t.flows[f.flowKey]; ok {
 		old.merge(&f)

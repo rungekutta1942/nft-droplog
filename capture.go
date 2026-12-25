@@ -16,22 +16,25 @@ import (
 
 // From linux/netfilter/nfnetlink_log.h. The unix package does not have them.
 const (
-	msgPacket = 0
-	msgConfig = 1
+	// Message types
+	msgPacket = 0 // NFULNL_MSG_PACKET
+	msgConfig = 1 // NFULNL_MSG_CONFIG
 
-	cfgCmd       = 1
-	cfgMode      = 2
-	cfgFlags     = 6
-	cmdBind      = 1
-	copyPacket   = 2
-	flagSequence = 1
+	// Attributes of a configuration message, and their values
+	cfgCmd       = 1 // NFULA_CFG_CMD
+	cfgMode      = 2 // NFULA_CFG_MODE
+	cfgFlags     = 6 // NFULA_CFG_FLAGS
+	cmdBind      = 1 // NFULNL_CFG_CMD_BIND
+	copyPacket   = 2 // NFULNL_COPY_PACKET
+	flagSequence = 1 // NFULNL_CFG_F_SEQ: number the records of the group
 
-	attrTimestamp = 3
-	attrInDev     = 4
-	attrHWAddr    = 8
-	attrPayload   = 9
-	attrPrefix    = 10
-	attrSequence  = 12
+	// Attributes of a packet message
+	attrTimestamp = 3  // NFULA_TIMESTAMP
+	attrInDev     = 4  // NFULA_IFINDEX_INDEV
+	attrHWAddr    = 8  // NFULA_HWADDR
+	attrPayload   = 9  // NFULA_PAYLOAD
+	attrPrefix    = 10 // NFULA_PREFIX
+	attrSequence  = 12 // NFULA_SEQ
 )
 
 const (
@@ -57,7 +60,7 @@ const (
 type record struct {
 	Reason    string // the log prefix of the rule
 	Interface string // where the packet arrived; empty for local output
-	MAC       []byte // of the sender on the local link; valid until the next record
+	MAC       []byte // of the previous hop, if the link has addresses; valid until the next record
 	Time      time.Time
 	Packet    packet
 }
@@ -100,6 +103,7 @@ func (c *capture) bind(fd int) error {
 	if err := unix.Bind(fd, &unix.SockaddrNetlink{Family: unix.AF_NETLINK}); err != nil {
 		return err
 	}
+	// SO_RCVBUF would be limited by net.core.rmem_max.
 	if err := unix.SetsockoptInt(fd, unix.SOL_SOCKET, unix.SO_RCVBUFFORCE, socketBufferSize); err != nil {
 		return fmt.Errorf("set the socket buffer size, which needs CAP_NET_ADMIN: %w", err)
 	}
@@ -131,6 +135,7 @@ func configRequest(group uint16, sequence uint32) []byte {
 	b = append(b, unix.AF_UNSPEC, unix.NFNETLINK_V0)
 	b = be16(b, group)
 	b = appendAttr(b, cfgCmd, []byte{cmdBind})
+	// struct nfulnl_msg_config_mode: range, mode, padding
 	b = appendAttr(b, cfgMode, append(be32(nil, copyRange), copyPacket, 0))
 	b = appendAttr(b, cfgFlags, be16(nil, flagSequence))
 
@@ -141,6 +146,8 @@ func configRequest(group uint16, sequence uint32) []byte {
 	return b
 }
 
+// appendAttr appends a netlink attribute, padded to a multiple of 4 bytes. The
+// padding is not part of the length in its header.
 func appendAttr(b []byte, kind uint16, value []byte) []byte {
 	b = binary.NativeEndian.AppendUint16(b, uint16(attrHeaderLen+len(value)))
 	b = binary.NativeEndian.AppendUint16(b, kind)
@@ -235,6 +242,7 @@ func (c *capture) decode(b []byte) (sequence uint32) {
 			micros := binary.BigEndian.Uint64(value[8:])
 			r.Time = time.Unix(int64(seconds), int64(micros)*1000)
 		case kind == attrHWAddr && len(value) >= 4:
+			// struct nfulnl_msg_packet_hw: length, padding, address
 			if n := int(binary.BigEndian.Uint16(value)); n <= len(value)-4 {
 				r.MAC = value[4 : 4+n]
 			}
@@ -264,6 +272,8 @@ func (c *capture) reason(prefix []byte) string {
 	return reason
 }
 
+// interfaceName returns the name that the interface had when it first occurred.
+// Looking it up for each record would need a system call.
 func (c *capture) interfaceName(index uint32) string {
 	name, ok := c.interfaces[index]
 	if !ok {

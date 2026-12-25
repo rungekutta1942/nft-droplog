@@ -106,6 +106,8 @@ func readGeoTable(r io.Reader) (*geoTable, error) {
 	return t, nil
 }
 
+// append adds a range and reports false if it does not follow the previous range
+// of its family, because the binary search needs sorted ranges.
 func (t *geoTable) append(start, end netip.Addr, country uint16) bool {
 	if start.Is4() {
 		s, e := start.As4(), end.As4()

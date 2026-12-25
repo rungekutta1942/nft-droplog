@@ -73,6 +73,8 @@ func runDaemon(ctx context.Context, c *Config) error {
 	return errors.Join(err, d.commit())
 }
 
+// refreshCountries loads new country data. An error does not stop the daemon,
+// because recording works without the data.
 func (d *daemon) refreshCountries() {
 	if err := d.geo.refresh(); err != nil {
 		logf("country data not updated: %v", err)
@@ -111,6 +113,8 @@ func (d *daemon) commitAndLog() {
 	}
 }
 
+// commit writes all flows and puts those that could not be written back in the
+// table. A database that cannot be deleted does not make the commit fail.
 func (d *daemon) commit() error {
 	unwritten, err := d.store.commit(d.flows.take())
 	d.flows.restore(unwritten)
@@ -144,6 +148,7 @@ func (d *daemon) serveMetrics(ctx context.Context, listener net.Listener) error 
 	return nil
 }
 
+// registerState registers the metrics about the daemon itself.
 func (d *daemon) registerState(registry *prometheus.Registry) {
 	prefix := d.config.MetricPrefix
 	gauge := func(name, help string, value func() float64) {
@@ -190,6 +195,8 @@ func notify(state string) {
 	}
 }
 
+// notifyReloading starts a reload, as Type=notify-reload in systemd.service(5)
+// requires. systemd uses the timestamp to ignore messages from before the reload.
 func notifyReloading() {
 	var now unix.Timespec
 	if err := unix.ClockGettime(unix.CLOCK_MONOTONIC, &now); err != nil {
