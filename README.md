@@ -428,19 +428,26 @@ The flood test of this repository sends UDP packets from forged addresses, on fo
 | Setup | Packets dropped per second | Packets recorded per second |
 |---|---|---|
 | No logging | 3.0 million | none |
-| ulogd, with its database in RAM | 1.4 million | 87,000 |
 | `nft-droplog` without a rate limit | 1.0 million | 1.0 million |
 | `nft-droplog` with a rate limit of 200,000 per second | 2.4 million | 196,000 |
+
+Recorded packets are included in the metrics. Because of the forged addresses, almost every packet is a new flow. Most of them therefore exceed `max_flows` and are stored without addresses and ports.
 
 The more packets are recorded, the more time the kernel spends on logging, and the fewer packets it can drop. With the [rate limit](#rate-limit), the firewall retains most of its capacity.
 
 ## Comparison with ulogd
 
-ulogd is the usual program for receiving NFLOG packets and can also store them in SQLite. Compared with it, `nft-droplog` has these advantages:
+[ulogd](https://www.netfilter.org/projects/ulogd/) is the usual program for receiving NFLOG packets and can also store them in SQLite. `nft-droplog` is significantly more efficient, because it does not write a row for every packet:
+
+- **ulogd** inserts one row per packet, each in a transaction of its own. On a disk, this limits it to a few hundred packets per second, so the database has to be in RAM to keep up with more.
+- **`nft-droplog`** combines the packets into flows in memory and writes one row per flow, all together every 5 minutes. The number of packets in a flow does not affect the amount of data written, so the database can be on a disk.
+
+In the [throughput test](#throughput), ulogd recorded 87,000 packets per second with its database in RAM. `nft-droplog` recorded 1.0 million, about 11 times as many. With the rate limit of 200,000 per second, it still recorded more than twice as many as ulogd, and the firewall dropped 2.4 million packets per second instead of 1.4 million.
+
+`nft-droplog` also has these advantages:
 
 - It exports metrics. ulogd needs a separate exporter that reads the database.
-- It writes to disk once every 5 minutes. The SQLite output of ulogd writes each packet in a transaction of its own, which limits it to a few hundred packets per second unless the database is in RAM.
-- It records more packets during a flood, as shown under [Throughput](#throughput), and reports how many it missed.
+- It reports how many packets it missed during a flood.
 - It deletes old databases. With ulogd, this needs a separate job.
 - It adds the country of the source address, with the data of `geoip-nft`.
 
