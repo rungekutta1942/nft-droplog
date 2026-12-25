@@ -34,6 +34,10 @@ The flood test of this repository sends UDP packets from forged addresses on fou
 | `nft-droplog` | 1.0 million/s | 1.0 million/s | 0% |
 | `nft-droplog`, with a limit of 200,000/s | 2.4 million/s | 196,000/s | 0% |
 
+The kernel creates a record for each logged packet and queues it for the program that receives the group. If the program reads too slowly, the queue fills up and the kernel discards further records. *Records lost* is the share of records that were discarded in this way. The packets themselves are dropped by the firewall in any case, but the lost ones are missing from the metrics and the database.
+
+Packets that exceed the limit in the last row are not logged, so no record is created for them and they do not count as lost. A named counter in the ruleset still counts them.
+
 Without a limit, the kernel drops fewer packets per second with `nft-droplog` than with ulogd, because it delivers more records. The section [Rate limit](#rate-limit) describes how to avoid this.
 
 ## Requirements
