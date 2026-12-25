@@ -1,0 +1,55 @@
+[Unit]
+Description=Record packets logged by nftables
+Documentation=https://github.com/rungekutta1942/nft-droplog
+After=network.target
+# Keep trying for as long as another process uses the NFLOG group.
+StartLimitIntervalSec=0
+
+[Service]
+Type=notify-reload
+ExecStart=/usr/local/bin/nft-droplog run
+Restart=always
+RestartSec=2
+# The daemon writes the flows in memory to disk when it stops.
+TimeoutStopSec=60
+
+# During a flood, forwarding packets matters more than recording them.
+CPUWeight=50
+Environment=GOMAXPROCS=2 GOMEMLIMIT=256MiB
+MemoryMax=512M
+
+DynamicUser=yes
+User=nft-droplog
+StateDirectory=nft-droplog
+RuntimeDirectory=nft-droplog
+UMask=0027
+# The state directory of geoip-nft is in /var/lib/private, which only root can
+# enter.
+BindReadOnlyPaths=-/var/lib/private/geoip-nft:/run/nft-droplog/geoip-nft
+
+AmbientCapabilities=CAP_NET_ADMIN
+CapabilityBoundingSet=CAP_NET_ADMIN
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+NoNewPrivileges=yes
+PrivateDevices=yes
+ProcSubset=pid
+ProtectClock=yes
+ProtectControlGroups=yes
+ProtectHome=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectProc=invisible
+ProtectSystem=strict
+RestrictAddressFamilies=AF_INET AF_INET6 AF_NETLINK AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+SystemCallArchitectures=native
+SystemCallErrorNumber=EPERM
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+
+[Install]
+WantedBy=multi-user.target

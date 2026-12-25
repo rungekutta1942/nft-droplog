@@ -1,0 +1,48 @@
+# Configuration for nft-droplog, installed as /etc/nft-droplog.toml.
+# Commented-out settings show the default value unless stated otherwise.
+
+# NFLOG groups to receive, as given by "log group" in the ruleset. Each group has
+# its own kernel buffer and is received in its own thread. Only one process can
+# receive a group, so ulogd must not use the same one.
+# groups = [100]
+
+# Address and port of the metrics endpoint, /metrics.
+# listen = "localhost:9101"
+
+# Prefix of the metric names.
+# metric_prefix = "nft_droplog"
+
+# Destination ports from 1024 up that have their own time series. All others are
+# counted under port="other". Ports below 1024 always have their own series.
+# The value below is an example; the default is a list of commonly probed ports.
+# ports = [3389, 5060, 8080]
+
+# CSV file with the country of each address range, as lines of
+# "start,end,country", sorted by address. It is read again after it has changed.
+# The file ranges.csv of geoip-nft has this format. By default, no file is read
+# and every country is "unknown". The systemd unit makes the data of geoip-nft
+# available under the path below, if it exists when the service starts.
+# ranges_file = "/run/nft-droplog/geoip-nft/ranges.csv"
+
+# Packets with the same reason, interface, addresses, protocol and destination
+# port are stored as one flow for each interval of this length. The value must
+# divide 15 minutes evenly.
+# flow_interval = "1m"
+
+# Maximum number of flows in memory between two commits. At most half of them can
+# have the same reason. Packets beyond the limit are still counted, but are stored
+# without addresses and ports.
+# max_flows = 100000
+
+[store]
+# Directory for the databases, one for each day.
+# dir = "/var/lib/nft-droplog"
+
+# Time between two writes to disk. Flows since the last write are lost if the
+# system crashes. "systemctl reload nft-droplog" writes them at once.
+# commit_interval = "5m"
+
+# Databases are deleted, oldest first, when they are older than retain_days or
+# when all databases together exceed retain_mb.
+# retain_days = 90
+# retain_mb = 4096
