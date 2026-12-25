@@ -1,20 +1,15 @@
 package main
 
 import (
-	"context"
-	"database/sql"
 	"errors"
 	"fmt"
-	"net/netip"
-	"net/url"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
-
-	"modernc.org/sqlite"
-	sqlite3 "modernc.org/sqlite/lib"
 )
 
 // schemaVersion is stored in every database. Increase it with each change to the
@@ -41,6 +36,8 @@ CREATE TABLE drops (
     mac       TEXT               -- source MAC address of the first packet
 )`
 
+// dayFormat is the date in the file names. They sort by date, which prune relies
+// on.
 const dayFormat = "2006-01-02"
 
 // store writes flows to one SQLite database for each day. It opens the database
@@ -53,7 +50,7 @@ type store struct {
 }
 
 func newStore(c StoreConfig) *store {
-	return &store{dir: c.Dir, retainDays: c.RetainDays, retainBytes: c.RetainMB << 20}
+	return &store{dir: c.Dir, retainDays: c.RetainDays, retainBytes: int64(c.RetainMB) << 20}
 }
 
 // commit writes the flows and returns those that it could not write.
@@ -99,15 +96,13 @@ var errSchemaVersion = errors.New("database has another schema version")
 // unusable reports whether the error means that no later commit to the same
 // database can succeed.
 func unusable(err error) bool {
-	if errors.Is(err, errSchemaVersion) {
-		return true
-	}
-	var e *sqlite.Error
-	if !errors.As(err, &e) {
+	if err == nil {
 		return false
 	}
-	primary := e.Code() & 0xff // the higher bits hold the extended result code
-	return primary == sqlite3.SQLITE_CORRUPT || primary == sqlite3.SQLITE_NOTADB
+	// The messages of SQLITE_NOTADB and SQLITE_CORRUPT
+	return errors.Is(err, errSchemaVersion) ||
+		strings.Contains(err.Error(), "file is not a database") ||
+		strings.Contains(err.Error(), "database disk image is malformed")
 }
 
 // moveDatabase also moves the rollback journal. SQLite would otherwise apply the
@@ -119,85 +114,66 @@ func moveDatabase(from, to string) error {
 	return os.Rename(from, to)
 }
 
-func write(path string, flows []*flow) (err error) {
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-	defer cancel()
-
-	// The timeout lets a query that is reading the database finish. An immediate
-	// transaction takes the write lock before it checks the schema.
-	options := url.Values{"_pragma": {"busy_timeout(10000)"}, "_txlock": {"immediate"}}
-	db, err := sql.Open("sqlite", (&url.URL{Scheme: "file", Path: path, RawQuery: options.Encode()}).String())
+// write adds flows to a database in one transaction and creates the database if it
+// does not exist.
+func write(path string, flows []*flow) error {
+	state, err := runSQLite(path, func(w io.Writer) {
+		io.WriteString(w, "SELECT (SELECT count(*) FROM sqlite_schema), (SELECT user_version FROM pragma_user_version);")
+	})
 	if err != nil {
 		return err
 	}
-	defer func() { err = errors.Join(err, db.Close()) }()
+	tables, version, _ := strings.Cut(state, "|")
+	isNew := tables == "0"
+	if !isNew && version != strconv.Itoa(schemaVersion) {
+		return fmt.Errorf("%w: %s instead of %d", errSchemaVersion, version, schemaVersion)
+	}
 
-	tx, err := db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-
-	if err := prepareSchema(ctx, tx); err != nil {
-		return err
-	}
-	insert, err := tx.PrepareContext(ctx, "INSERT INTO drops VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
-	if err != nil {
-		return err
-	}
-	defer insert.Close()
-	for _, f := range flows {
-		if _, err := insert.ExecContext(ctx, f.columns()...); err != nil {
-			return err
+	_, err = runSQLite(path, func(w io.Writer) {
+		io.WriteString(w, "BEGIN IMMEDIATE;\n")
+		if isNew {
+			fmt.Fprintf(w, "%s;\nPRAGMA user_version = %d;\n", schema, schemaVersion)
 		}
-	}
-	return tx.Commit()
+		for _, f := range flows {
+			io.WriteString(w, "INSERT INTO drops VALUES ("+strings.Join(f.columns(), ",")+");\n")
+		}
+		io.WriteString(w, "COMMIT;\n")
+	})
+	return err
 }
 
-// prepareSchema creates the table in a new database and checks the schema version
-// of an existing one.
-func prepareSchema(ctx context.Context, tx *sql.Tx) error {
-	var version, tables int
-	err := tx.QueryRowContext(ctx, "SELECT (SELECT user_version FROM pragma_user_version), (SELECT count(*) FROM sqlite_schema)").Scan(&version, &tables)
-	if err != nil {
-		return err
-	}
-	if tables == 0 {
-		_, err := tx.ExecContext(ctx, fmt.Sprintf("%s; PRAGMA user_version = %d", schema, schemaVersion))
-		return err
-	}
-	if version != schemaVersion {
-		return fmt.Errorf("%w: %d instead of %d", errSchemaVersion, version, schemaVersion)
-	}
-	return nil
-}
+// columns returns the values of a row as SQL literals, in the order of the schema.
+func (f *flow) columns() []string {
+	const null = "NULL"
+	number := func(n uint64) string { return strconv.FormatUint(n, 10) }
 
-func (f *flow) columns() []any {
-	var sport, dport, icmpType, icmpCode, tcpFlags, mac any
-	if f.HasPorts {
-		sport, dport = int64(f.SPort), int64(f.DPort)
+	src, dst, mac, tcpFlags := null, null, null, null
+	if f.Src.IsValid() {
+		src = sqlText(f.Src.String())
 	}
-	if f.HasICMP {
-		icmpType, icmpCode = int64(f.ICMPType), int64(f.ICMPCode)
-	}
-	if f.TCPFlags != 0 {
-		tcpFlags = tcpFlagString(f.TCPFlags)
+	if f.Dst.IsValid() {
+		dst = sqlText(f.Dst.String())
 	}
 	if f.MAC != "" {
-		mac = f.MAC
+		mac = sqlText(f.MAC)
 	}
-	return []any{
-		f.First.UnixMilli(), f.Last.UnixMilli(), int64(f.Packets), int64(f.Bytes),
-		f.Reason, f.Interface, f.Country, protoName(f.Proto),
-		addrOrNull(f.Src), addrOrNull(f.Dst), sport, dport, icmpType, icmpCode, tcpFlags, mac,
+	if f.TCPFlags != 0 {
+		tcpFlags = sqlText(tcpFlagString(f.TCPFlags))
 	}
-}
-
-func addrOrNull(a netip.Addr) any {
-	if !a.IsValid() {
-		return nil
+	sport, dport := null, null
+	if f.HasPorts {
+		sport, dport = number(uint64(f.SPort)), number(uint64(f.DPort))
 	}
-	return a.String()
+	icmpType, icmpCode := null, null
+	if f.HasICMP {
+		icmpType, icmpCode = number(uint64(f.ICMPType)), number(uint64(f.ICMPCode))
+	}
+	return []string{
+		strconv.FormatInt(f.First.UnixMilli(), 10), strconv.FormatInt(f.Last.UnixMilli(), 10),
+		number(f.Packets), number(f.Bytes),
+		sqlText(f.Reason), sqlText(f.Interface), sqlText(f.Country), sqlText(protoName(f.Proto)),
+		src, dst, sport, dport, icmpType, icmpCode, tcpFlags, mac,
+	}
 }
 
 // prune deletes the databases that exceed the retention limits, oldest first. It
@@ -207,7 +183,6 @@ func (s *store) prune(now time.Time) error {
 	if err != nil {
 		return err
 	}
-	// The names sort by date.
 	sort.Sort(sort.Reverse(sort.StringSlice(paths)))
 	oldest := now.AddDate(0, 0, -s.retainDays).Format(dayFormat)
 

@@ -8,34 +8,39 @@ import (
 	"regexp"
 	"slices"
 	"time"
-
-	"github.com/BurntSushi/toml"
 )
 
 // Config is the configuration file; see example.toml.
 type Config struct {
-	Groups       []uint16      `toml:"groups"`
-	Listen       string        `toml:"listen"`
-	MetricPrefix string        `toml:"metric_prefix"`
-	Ports        []uint16      `toml:"ports"`
-	RangesFile   string        `toml:"ranges_file"`
-	FlowInterval time.Duration `toml:"flow_interval"`
-	MaxFlows     int           `toml:"max_flows"`
-	Store        StoreConfig   `toml:"store"`
+	Groups       []uint16
+	Listen       string
+	MetricPrefix string
+	Ports        []uint16
+	RangesFile   string
+	FlowInterval time.Duration
+	MaxFlows     int
+	Store        StoreConfig
 }
 
+// StoreConfig is the table [store].
 type StoreConfig struct {
-	Dir            string        `toml:"dir"`
-	CommitInterval time.Duration `toml:"commit_interval"`
-	RetainDays     int           `toml:"retain_days"`
-	RetainMB       int64         `toml:"retain_mb"`
+	Dir            string
+	CommitInterval time.Duration
+	RetainDays     int
+	RetainMB       int
 }
+
+const (
+	maxRetainDays = 100_000
+	maxRetainMB   = 1_000_000_000
+)
 
 func defaultConfig() Config {
 	return Config{
 		Groups:       []uint16{100},
 		Listen:       "localhost:9101",
 		MetricPrefix: "nft_droplog",
+		// Commonly probed ports of databases, remote access, web servers and devices
 		Ports: []uint16{
 			1080, 1433, 1521, 1723, 1883, 1900, 2222, 2375, 2376, 3000, 3128, 3306,
 			3389, 4444, 5000, 5060, 5432, 5555, 5683, 5900, 5985, 6379, 6443, 7547,
@@ -53,19 +58,30 @@ func defaultConfig() Config {
 	}
 }
 
+// readConfig returns the settings in the file, and the defaults for all others.
 func readConfig(path string) (*Config, error) {
-	c := defaultConfig()
-	meta, err := toml.DecodeFile(path, &c)
+	text, err := os.ReadFile(path)
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil, err
-		}
-		return nil, fmt.Errorf("%s: %w", path, err)
+		return nil, err
 	}
-	if unknown := meta.Undecoded(); len(unknown) > 0 {
-		return nil, fmt.Errorf("%s: unknown setting %q", path, unknown[0].String())
+	c := defaultConfig()
+	err = parseTOML(string(text), map[string]any{
+		"groups":                &c.Groups,
+		"listen":                &c.Listen,
+		"metric_prefix":         &c.MetricPrefix,
+		"ports":                 &c.Ports,
+		"ranges_file":           &c.RangesFile,
+		"flow_interval":         &c.FlowInterval,
+		"max_flows":             &c.MaxFlows,
+		"store.dir":             &c.Store.Dir,
+		"store.commit_interval": &c.Store.CommitInterval,
+		"store.retain_days":     &c.Store.RetainDays,
+		"store.retain_mb":       &c.Store.RetainMB,
+	})
+	if err == nil {
+		err = c.validate()
 	}
-	if err := c.validate(); err != nil {
+	if err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
 	return &c, nil
@@ -73,6 +89,7 @@ func readConfig(path string) (*Config, error) {
 
 var validPrefix = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]*$`)
 
+// validate checks the values that parseTOML accepts but the daemon cannot use.
 func (c *Config) validate() error {
 	if len(c.Groups) == 0 {
 		return errors.New("groups is empty")
@@ -102,11 +119,14 @@ func (c *Config) validate() error {
 	if c.Store.CommitInterval < time.Second {
 		return fmt.Errorf("store.commit_interval is %v, but must be at least 1s", c.Store.CommitInterval)
 	}
-	if c.Store.RetainDays < 1 {
-		return fmt.Errorf("store.retain_days is %d, but must be at least 1", c.Store.RetainDays)
+	// The upper limits are far beyond any use. They keep the calculation of the
+	// oldest day and of the size in bytes from overflowing, which would delete
+	// databases.
+	if days := c.Store.RetainDays; days < 1 || days > maxRetainDays {
+		return fmt.Errorf("store.retain_days is %d, but must be from 1 to %d", days, maxRetainDays)
 	}
-	if c.Store.RetainMB < 1 {
-		return fmt.Errorf("store.retain_mb is %d, but must be at least 1", c.Store.RetainMB)
+	if mb := c.Store.RetainMB; mb < 1 || mb > maxRetainMB {
+		return fmt.Errorf("store.retain_mb is %d, but must be from 1 to %d", mb, maxRetainMB)
 	}
 	return nil
 }

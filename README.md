@@ -19,6 +19,7 @@ The daemon has no influence on the firewall. The ruleset drops the same packets 
 
 - Linux with nftables
 - systemd 253 or later, for example Debian 13
+- The `sqlite3` command-line program, version 3.37 or later. The packages for Debian and NixOS install it as a dependency.
 - An NFLOG group that no other program uses, because only one program can receive a group. The default is group 100.
 - Optional: [geoip-nft](https://github.com/rungekutta1942/geoip-nft), to show the country of each source address (see [Country data](#country-data))
 
@@ -186,7 +187,7 @@ These metrics describe the daemon itself. The last column shows what to look for
 
 [Overload and failures](#overload-and-failures) describes the situations in which these values differ from the expected ones.
 
-A new time series starts at 0 in the first scrape and has its actual value from the second scrape on. Prometheus calculates rates from the difference between two scrapes and would otherwise miss the first packets.
+A new time series starts at 0 in the first scrape and has its actual value from the second scrape on. Prometheus calculates rates from the difference between two scrapes and would otherwise miss the first packets. The first scrape is the first request from any client. If you query the page with `curl` before Prometheus has scraped a new time series, Prometheus can miss the packets up to its own first scrape. The databases are not affected.
 
 ### Example output
 
@@ -453,6 +454,8 @@ go test ./...
 nix flake check       # also runs the service in a virtual machine
 nix build -L .#flood  # measures the throughput of a flood
 ```
+
+The only Go module besides the standard library is `golang.org/x/sys`, for the netlink socket. The daemon writes to the databases through the `sqlite3` program of the distribution, so updates of SQLite do not require a new release of `nft-droplog`. The tests also need `sqlite3`.
 
 To make a release, set the version in `nix/package.nix` and push a matching tag, such as `v0.1.0`.
 

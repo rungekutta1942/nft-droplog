@@ -9,9 +9,8 @@ Homepage: https://github.com/rungekutta1942/nft-droplog
 
 Package: nft-droplog
 Architecture: amd64 arm64
-Depends: systemd (>= 253), ${misc:Depends}
+Depends: sqlite3 (>= 3.37), systemd (>= 253), ${misc:Depends}
 Recommends: nftables
-Suggests: sqlite3
 Description: records of packets dropped by nftables
  Receives the packets that an nftables ruleset logs to NFLOG, exports counters
  for Prometheus and stores the packets, grouped into flows, in one SQLite

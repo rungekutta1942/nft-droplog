@@ -109,8 +109,8 @@ testers.runNixOSTest {
         text = machine.succeed(ns + "curl -s localhost:9101/metrics")
         def total(name):
             return sum(float(v) for v in re.findall(rf"^nft_droplog_{name}(?:{{.*}})? (\S+)$", text, re.M))
-        rss = float(re.findall(r"^process_resident_memory_bytes (\S+)", text, re.M)[0])
-        return total("records_total"), total("records_lost_total"), total("packets_combined_total"), rss / 2**20
+        memory = int(machine.succeed("systemctl show -p MemoryPeak --value recorder"))
+        return total("records_total"), total("records_lost_total"), total("packets_combined_total"), memory / 2**20
 
     def configure(threads, forged):
         for cpu_index in range(6):
@@ -179,17 +179,17 @@ testers.runNixOSTest {
             stop_flood()
             duration = time.time() - flood_began
             time.sleep(1)
-            stored = lost = combined = rss = 0
+            stored = lost = combined = memory = 0
             if recorder == "ulogd":
                 stored = int(machine.succeed("sqlite3 /run/capture/drops.db 'SELECT count(*) FROM drops'"))
                 lost = seen() - stored
             elif recorder:
-                stored, lost, combined, rss = metrics()
+                stored, lost, combined, memory = metrics()
             if recorder:
                 machine.succeed("systemctl stop recorder")
                 machine.execute("systemctl reset-failed recorder")
             results.append(f"{threads} {'forged' if forged else 'fixed ':6} {rules:9} {str(recorder):10} "
-                           f"{rate / 1e3:8.0f} {stored / duration / 1e3:9.0f} {100 * lost / max(1, stored + lost):6.1f} {busy:6.2f} {combined / 1e6:9.2f} {rss:6.0f}")
+                           f"{rate / 1e3:8.0f} {stored / duration / 1e3:9.0f} {100 * lost / max(1, stored + lost):6.1f} {busy:6.2f} {combined / 1e6:9.2f} {memory:7.0f}")
 
     with subtest("the recorder starts during a flood"):
         configure(4, True)
@@ -200,7 +200,7 @@ testers.runNixOSTest {
             machine.succeed("systemctl stop recorder")
         stop_flood()
 
-    print("RESULT cpus source rules recorder  dropped_k/s recorded_k/s lost_% cpu combined_M rss_MB")
+    print("RESULT cpus source rules recorder  dropped_k/s recorded_k/s lost_% cpu combined_M peak_MB")
     for line in results:
         print("RESULT", line)
   '';

@@ -5,8 +5,6 @@ import (
 	"strconv"
 	"sync"
 	"sync/atomic"
-
-	"github.com/prometheus/client_golang/prometheus"
 )
 
 // stats counts packets and bytes for Prometheus. The number of series is
@@ -18,21 +16,22 @@ type stats struct {
 	mu     sync.Mutex
 	drops  map[dropLabels]*counter
 	byPort map[portLabels]*counter
-
-	dropPackets, dropBytes, portPackets *prometheus.Desc
 }
 
+// dropLabels identifies a counter of packets and bytes.
 type dropLabels struct{ reason, iface, country, proto, family string }
 
+// portLabels identifies a counter by port. It has neither reason nor country,
+// because every combination with a port would be a separate time series.
 type portLabels struct{ iface, proto, port string }
 
 type counter struct {
 	packets, bytes atomic.Uint64
-	published      bool // guarded by stats.mu
+	published      bool // whether a scrape has included it; guarded by stats.mu
 }
 
-// counters are the counters that a packet belongs to. port is nil for protocols
-// without ports.
+// counters are the counters that a packet belongs to. port is nil if the packet
+// has no ports.
 type counters struct{ drop, port *counter }
 
 func (c counters) add(length uint32) {
@@ -43,20 +42,11 @@ func (c counters) add(length uint32) {
 	}
 }
 
-func newStats(prefix string, ports []uint16) *stats {
+func newStats(ports []uint16) *stats {
 	s := &stats{
 		ports:  make(map[uint16]bool),
 		drops:  make(map[dropLabels]*counter),
 		byPort: make(map[portLabels]*counter),
-		dropPackets: prometheus.NewDesc(prefix+"_packets_total",
-			"Dropped packets by log prefix, interface and source country.",
-			[]string{"reason", "interface", "country", "country_name", "proto", "family"}, nil),
-		dropBytes: prometheus.NewDesc(prefix+"_bytes_total",
-			"Dropped bytes, from the length field of the IP header.",
-			[]string{"reason", "interface", "country", "country_name", "proto", "family"}, nil),
-		portPackets: prometheus.NewDesc(prefix+"_port_packets_total",
-			"Dropped packets by destination port. Ports from 1024 up that are not configured share the port \"other\".",
-			[]string{"interface", "proto", "port"}, nil),
 	}
 	for _, port := range ports {
 		s.ports[port] = true
@@ -64,6 +54,7 @@ func newStats(prefix string, ports []uint16) *stats {
 	return s
 }
 
+// counters returns the counters for a packet and creates those that do not exist.
 func (s *stats) counters(r *record, country string) counters {
 	proto := protoLabel(r.Packet.Proto)
 	drop := dropLabels{r.Reason, r.Interface, country, proto, familyLabel(r.Packet.Src)}
@@ -86,6 +77,7 @@ func getCounter[K comparable](m map[K]*counter, key K) *counter {
 	return c
 }
 
+// portLabel limits the number of time series that a port scan can create.
 func (s *stats) portLabel(port uint16) string {
 	if port < 1024 || s.ports[port] {
 		return strconv.Itoa(int(port))
@@ -93,6 +85,8 @@ func (s *stats) portLabel(port uint16) string {
 	return "other"
 }
 
+// protoLabel combines the less common protocols. A flood with random protocol
+// numbers would otherwise create 256 time series for each country.
 func protoLabel(proto uint8) string {
 	switch proto {
 	case protoICMP, protoIGMP, protoTCP, protoUDP, protoGRE, protoICMPv6:
@@ -111,34 +105,40 @@ func familyLabel(src netip.Addr) string {
 	return "other"
 }
 
-func (s *stats) Describe(ch chan<- *prometheus.Desc) {
-	ch <- s.dropPackets
-	ch <- s.dropBytes
-	ch <- s.portPackets
-}
+// metrics returns the counters as metrics whose names start with prefix.
+func (s *stats) metrics(prefix string) []*metric {
+	packets := &metric{name: prefix + "_packets_total", kind: counterType,
+		help: "Dropped packets by log prefix, interface and source country."}
+	bytes := &metric{name: prefix + "_bytes_total", kind: counterType,
+		help: "Dropped bytes, from the length field of the IP header."}
+	portPackets := &metric{name: prefix + "_port_packets_total", kind: counterType,
+		help: "Dropped packets by destination port. Ports from 1024 up that are not configured share the port \"other\"."}
 
-func (s *stats) Collect(ch chan<- prometheus.Metric) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for l, c := range s.drops {
-		packets, bytes := c.publish()
-		labels := []string{l.reason, l.iface, l.country, countryName(l.country), l.proto, l.family}
-		ch <- prometheus.MustNewConstMetric(s.dropPackets, prometheus.CounterValue, packets, labels...)
-		ch <- prometheus.MustNewConstMetric(s.dropBytes, prometheus.CounterValue, bytes, labels...)
+		labels := []string{
+			"country", l.country, "country_name", countryName(l.country), "family", l.family,
+			"interface", l.iface, "proto", l.proto, "reason", l.reason,
+		}
+		p, b := c.publish()
+		packets.add(p, labels...)
+		bytes.add(b, labels...)
 	}
 	for l, c := range s.byPort {
-		packets, _ := c.publish()
-		ch <- prometheus.MustNewConstMetric(s.portPackets, prometheus.CounterValue, packets, l.iface, l.proto, l.port)
+		p, _ := c.publish()
+		portPackets.add(p, "interface", l.iface, "port", l.port, "proto", l.proto)
 	}
+	return []*metric{packets, bytes, portPackets}
 }
 
 // publish returns zero the first time, and the actual values from then on.
 // rate() and increase() only see changes between two samples, so a series that
 // started at its first value would hide the packets up to that point.
-func (c *counter) publish() (packets, bytes float64) {
+func (c *counter) publish() (packets, bytes uint64) {
 	if !c.published {
 		c.published = true
 		return 0, 0
 	}
-	return float64(c.packets.Load()), float64(c.bytes.Load())
+	return c.packets.Load(), c.bytes.Load()
 }

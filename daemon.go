@@ -7,19 +7,18 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"os/signal"
 	"strconv"
 	"sync/atomic"
 	"syscall"
 	"time"
 
-	"github.com/prometheus/client_golang/prometheus"
-	"github.com/prometheus/client_golang/prometheus/collectors"
-	"github.com/prometheus/client_golang/prometheus/promhttp"
-	"golang.org/x/sync/errgroup"
 	"golang.org/x/sys/unix"
 )
 
+// daemon connects the parts: captures receive packets, flows and stats collect
+// them, and store writes the flows to disk.
 type daemon struct {
 	config   *Config
 	captures []*capture
@@ -35,7 +34,7 @@ func newDaemon(c *Config) *daemon {
 	d := &daemon{
 		config: c,
 		geo:    newGeoFile(c.RangesFile),
-		stats:  newStats(c.MetricPrefix, c.Ports),
+		stats:  newStats(c.Ports),
 		store:  newStore(c.Store),
 	}
 	d.flows = newFlowTable(c.FlowInterval, c.MaxFlows, d.geo.country, d.stats)
@@ -45,6 +44,10 @@ func newDaemon(c *Config) *daemon {
 // runDaemon returns when the context is cancelled or a part of the daemon fails.
 // In both cases it first stores the flows that are still in memory.
 func runDaemon(ctx context.Context, c *Config) error {
+	// Without this check, the first commit would be the first sign of the problem.
+	if _, err := exec.LookPath(sqliteProgram); err != nil {
+		return fmt.Errorf("the SQLite command-line program is required: %w", err)
+	}
 	d := newDaemon(c)
 	d.refreshCountries()
 
@@ -62,15 +65,32 @@ func runDaemon(ctx context.Context, c *Config) error {
 		d.captures = append(d.captures, capture)
 	}
 
-	g, ctx := errgroup.WithContext(ctx)
-	for _, capture := range d.captures {
-		g.Go(func() error { return capture.run(ctx, d.flows.add) })
+	parts := []func(context.Context) error{
+		func(ctx context.Context) error { return d.serveMetrics(ctx, listener) },
+		d.commitRegularly,
 	}
-	g.Go(func() error { return d.serveMetrics(ctx, listener) })
-	g.Go(func() error { return d.commitRegularly(ctx) })
+	for _, capture := range d.captures {
+		parts = append(parts, func(ctx context.Context) error { return capture.run(ctx, d.flows.add) })
+	}
+	return errors.Join(runParts(ctx, parts), d.commit())
+}
 
-	err = g.Wait()
-	return errors.Join(err, d.commit())
+// runParts runs all parts at the same time and returns when all have returned. The
+// first part that returns stops the others. A part returns nil if the context was
+// cancelled.
+func runParts(ctx context.Context, parts []func(context.Context) error) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	results := make(chan error)
+	for _, part := range parts {
+		go func() { results <- part(ctx) }()
+	}
+	var err error
+	for range parts {
+		err = errors.Join(err, <-results)
+		cancel()
+	}
+	return err
 }
 
 // refreshCountries loads new country data. An error does not stop the daemon,
@@ -81,7 +101,8 @@ func (d *daemon) refreshCountries() {
 	}
 }
 
-// commitRegularly commits at each interval, and at once on SIGHUP.
+// commitRegularly commits at each interval, and at once on SIGHUP. It runs beside
+// the captures, which continue to add packets to the table while it writes.
 func (d *daemon) commitRegularly(ctx context.Context) error {
 	hangup := make(chan os.Signal, 1)
 	signal.Notify(hangup, syscall.SIGHUP)
@@ -128,17 +149,15 @@ func (d *daemon) commit() error {
 	return nil
 }
 
+// serveMetrics answers requests for the metrics until the context is cancelled.
 func (d *daemon) serveMetrics(ctx context.Context, listener net.Listener) error {
-	registry := prometheus.NewRegistry()
-	registry.MustRegister(
-		d.stats,
-		collectors.NewGoCollector(),
-		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
-	)
-	d.registerState(registry)
-
 	mux := http.NewServeMux()
-	mux.Handle("GET /metrics", promhttp.HandlerFor(registry, promhttp.HandlerOpts{}))
+	mux.HandleFunc("GET /metrics", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", metricsContentType)
+		// An error means that the client has closed the connection.
+		_ = writeMetrics(w, append(d.stats.metrics(d.config.MetricPrefix), d.stateMetrics()...))
+	})
+	// The timeouts close the connections of clients that stop sending or reading.
 	server := &http.Server{Handler: mux, ReadTimeout: 10 * time.Second, WriteTimeout: time.Minute}
 	stop := context.AfterFunc(ctx, func() { server.Close() })
 	defer stop()
@@ -148,33 +167,35 @@ func (d *daemon) serveMetrics(ctx context.Context, listener net.Listener) error 
 	return nil
 }
 
-// registerState registers the metrics about the daemon itself.
-func (d *daemon) registerState(registry *prometheus.Registry) {
-	prefix := d.config.MetricPrefix
-	gauge := func(name, help string, value func() float64) {
-		registry.MustRegister(prometheus.NewGaugeFunc(prometheus.GaugeOpts{Name: prefix + name, Help: help}, value))
+// stateMetrics returns the metrics about the daemon itself.
+func (d *daemon) stateMetrics() []*metric {
+	newMetric := func(name, kind, help string) *metric {
+		return &metric{name: d.config.MetricPrefix + name, kind: kind, help: help}
 	}
-	counter := func(name, help string, labels prometheus.Labels, value func() float64) {
-		registry.MustRegister(prometheus.NewCounterFunc(prometheus.CounterOpts{Name: prefix + name, Help: help, ConstLabels: labels}, value))
+	single := func(name, kind, help string, value uint64) *metric {
+		m := newMetric(name, kind, help)
+		m.add(value)
+		return m
 	}
 
+	records := newMetric("_records_total", counterType, "Log records received from the kernel.")
+	lost := newMetric("_records_lost_total", counterType, "Log records that the kernel discarded because the socket buffer was full.")
 	for _, c := range d.captures {
-		group := prometheus.Labels{"group": strconv.Itoa(int(c.group))}
-		counter("_records_total", "Log records received from the kernel.", group,
-			func() float64 { return float64(c.records.Load()) })
-		counter("_records_lost_total", "Log records that the kernel discarded because the socket buffer was full.", group,
-			func() float64 { return float64(c.lost.Load()) })
+		group := strconv.Itoa(int(c.group))
+		records.add(c.records.Load(), "group", group)
+		lost.add(c.lost.Load(), "group", group)
 	}
-	gauge("_flows", "Flows in memory that are waiting for the next commit.",
-		func() float64 { return float64(d.flows.state().flows) })
-	counter("_packets_combined_total", "Packets stored without addresses and ports because the flow table was full.", nil,
-		func() float64 { return float64(d.flows.state().combinedPackets) })
-	counter("_packets_discarded_total", "Packets counted in the metrics but not stored, because commits failed for too long.", nil,
-		func() float64 { return float64(d.flows.state().discardedPackets) })
-	gauge("_last_commit_timestamp_seconds", "Time of the last successful commit, or 0.",
-		func() float64 { return float64(d.lastCommit.Load()) })
-	gauge("_country_ranges", "Address ranges in the country data.",
-		func() float64 { return float64(d.geo.table.Load().size()) })
+
+	table := d.flows.state()
+	return []*metric{
+		records,
+		lost,
+		single("_flows", gaugeType, "Flows in memory that are waiting for the next commit.", uint64(table.flows)),
+		single("_packets_combined_total", counterType, "Packets stored without addresses and ports because the flow table was full.", table.combinedPackets),
+		single("_packets_discarded_total", counterType, "Packets counted in the metrics but not stored, because commits failed for too long.", table.discardedPackets),
+		single("_last_commit_timestamp_seconds", gaugeType, "Time of the last successful commit, or 0.", uint64(d.lastCommit.Load())),
+		single("_country_ranges", gaugeType, "Address ranges in the country data.", uint64(d.geo.table.Load().size())),
+	}
 }
 
 // notify sends a state change to systemd; see sd_notify(3). Without systemd it

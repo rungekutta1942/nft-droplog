@@ -14,6 +14,7 @@ import (
 	"time"
 )
 
+// unknownCountry is the country of an address that is in no range.
 const unknownCountry = "unknown"
 
 // geoTable maps addresses to countries. The ranges of each family are sorted and
@@ -35,6 +36,8 @@ type range6 struct {
 	country    uint16
 }
 
+// country finds the last range that starts at or before the address. The address
+// can still be in the gap after that range.
 func (t *geoTable) country(addr netip.Addr) string {
 	switch {
 	case addr.Is4():

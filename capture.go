@@ -99,6 +99,7 @@ func openCapture(group uint16) (*capture, error) {
 	return c, nil
 }
 
+// bind prepares the socket and binds it to the group.
 func (c *capture) bind(fd int) error {
 	if err := unix.Bind(fd, &unix.SockaddrNetlink{Family: unix.AF_NETLINK}); err != nil {
 		return err
@@ -208,6 +209,8 @@ func (c *capture) run(ctx context.Context, handle func(*record)) error {
 	}
 }
 
+// handleMessages handles one read from the socket, which can contain several
+// records. A gap in the sequence numbers is the number of lost records.
 func (c *capture) handleMessages(b []byte, handle func(*record)) {
 	for kind, body := range messages(b) {
 		if kind != unix.NFNL_SUBSYS_ULOG<<8|msgPacket || len(body) < nfgenHeaderLen {
@@ -319,4 +322,6 @@ func attributes(b []byte) func(yield func(uint16, []byte) bool) {
 	}
 }
 
+// align4 rounds up to a multiple of 4, the alignment of netlink messages and
+// attributes.
 func align4(n int) int { return (n + 3) &^ 3 }

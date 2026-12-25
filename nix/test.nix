@@ -5,6 +5,7 @@
   writeText,
   sqlite,
   curl,
+  prometheus,
   module,
 }:
 
@@ -30,6 +31,7 @@ testers.runNixOSTest {
     environment.systemPackages = [
       sqlite
       curl
+      prometheus.cli
     ];
     # The same permissions as those of the state directory of geoip-nft
     systemd.tmpfiles.rules = [
@@ -88,6 +90,7 @@ testers.runNixOSTest {
         metric(f"nft_droplog_packets_total{{{labels}}} 3")
         metric('nft_droplog_records_lost_total{group="100"} 0')
         metric("nft_droplog_country_ranges 1")
+        machine.succeed("curl -sf localhost:9101/metrics | promtool check metrics")
 
     with subtest("a second daemon cannot take the group"):
         machine.succeed("sed 's/^\\[store\\]/listen = \"localhost:9999\"\\n[store]/' /etc/nft-droplog.toml > /tmp/second.toml")

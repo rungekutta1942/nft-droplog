@@ -26,6 +26,7 @@ type flowKey struct {
 	Country  string // only in the key of a combined flow
 }
 
+// flow counts the packets with the same key. It becomes one row in the database.
 type flow struct {
 	flowKey
 	Country     string
@@ -41,6 +42,8 @@ type flow struct {
 	counters counters
 }
 
+// merge adds the packets of g to f. The fields that describe the first packet keep
+// the values of f.
 func (f *flow) merge(g *flow) {
 	if g.First.Before(f.First) {
 		f.First = g.First
@@ -168,6 +171,7 @@ func (t *flowTable) place(f flow) {
 	t.flows[f.flowKey] = &f
 }
 
+// combine returns the flow without the details that a combined flow does not have.
 func (f *flow) combine() flow {
 	return flow{
 		flowKey: flowKey{
@@ -216,6 +220,7 @@ type flowTableState struct {
 	combinedPackets, discardedPackets uint64
 }
 
+// state returns the values for the metrics.
 func (t *flowTable) state() flowTableState {
 	t.mu.Lock()
 	defer t.mu.Unlock()

@@ -1,9 +1,11 @@
 package main
 
 import (
-	"database/sql"
+	"bufio"
+	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -20,14 +22,10 @@ func testFlows(records ...*record) []*flow {
 	return table.take()
 }
 
-func query(t *testing.T, path, statement string) (result string) {
+func query(t *testing.T, path, statement string) string {
 	t.Helper()
-	db, err := sql.Open("sqlite", path)
+	result, err := runSQLite(path, func(w io.Writer) { io.WriteString(w, statement+";") })
 	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
-	if err := db.QueryRow(statement).Scan(&result); err != nil {
 		t.Fatal(err)
 	}
 	return result
@@ -74,22 +72,61 @@ func TestCommit(t *testing.T) {
 	}
 }
 
+func TestTextIsQuoted(t *testing.T) {
+	const reason = "it's\n.shell exit\n'); DROP TABLE drops; --\x00 å"
+	s := newTestStore(t)
+	mustCommit(t, s, testFlows(drop(reason, 0, 1, 443)))
+	path := filepath.Join(s.dir, "drops-"+start.Local().Format(dayFormat)+".db")
+	if got, want := query(t, path, "SELECT reason FROM drops"), strings.ReplaceAll(reason, "\x00", ""); got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
+func TestCommitWaitsForReader(t *testing.T) {
+	s := newTestStore(t)
+	mustCommit(t, s, testFlows(drop("geoip", 0, 1, 443)))
+	path := filepath.Join(s.dir, "drops-"+start.Local().Format(dayFormat)+".db")
+
+	reading, finished := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(finished)
+		runSQLite(path, func(w io.Writer) {
+			io.WriteString(w, "BEGIN; SELECT count(*) FROM drops;\n")
+			w.(*bufio.Writer).Flush()
+			time.Sleep(200 * time.Millisecond) // for sqlite3 to take the lock
+			close(reading)
+			time.Sleep(500 * time.Millisecond)
+		})
+	}()
+	<-reading
+	mustCommit(t, s, testFlows(drop("geoip", 0, 2, 443)))
+	<-finished
+	if n := query(t, path, "SELECT count(*) FROM drops"); n != "2" {
+		t.Errorf("got %s rows, want 2", n)
+	}
+}
+
 func TestUnusableDatabaseIsReplaced(t *testing.T) {
 	for name, prepare := range map[string]func(path string){
-		"damaged": func(path string) {
+		"not a database": func(path string) {
 			if err := os.WriteFile(path, []byte("this is not a database, but it is long enough to have a header"), 0o600); err != nil {
 				t.Fatal(err)
 			}
 		},
-		"other schema": func(path string) {
-			db, err := sql.Open("sqlite", path)
+		"damaged": func(path string) {
+			mustCommit(t, &store{dir: filepath.Dir(path)}, testFlows(drop("geoip", 0, 1, 443)))
+			f, err := os.OpenFile(path, os.O_WRONLY, 0)
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer db.Close()
-			if _, err := db.Exec("CREATE TABLE drops (x); PRAGMA user_version = 99"); err != nil {
+			defer f.Close()
+			// The table starts on the second page.
+			if _, err := f.WriteAt([]byte("damage"), 4096); err != nil {
 				t.Fatal(err)
 			}
+		},
+		"other schema": func(path string) {
+			query(t, path, "CREATE TABLE drops (x); PRAGMA user_version = 99")
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -140,5 +177,19 @@ func TestPrune(t *testing.T) {
 				t.Errorf("got %v, want %d files", got, test.want)
 			}
 		})
+	}
+}
+
+func BenchmarkCommit(b *testing.B) {
+	table := newTestTable(100000)
+	for i := range 50000 {
+		table.add(drop("geoip", 0, i, 443))
+	}
+	flows := table.take()
+	s := &store{dir: b.TempDir()}
+	for b.Loop() {
+		if _, err := s.commit(flows); err != nil {
+			b.Fatal(err)
+		}
 	}
 }

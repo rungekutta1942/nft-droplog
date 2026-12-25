@@ -1,5 +1,8 @@
 # Configuration for nft-droplog, installed as /etc/nft-droplog.toml.
 # Commented-out settings show the default value unless stated otherwise.
+#
+# The file is in TOML format, limited to tables, decimal integers, strings on one
+# line and arrays of integers.
 
 # NFLOG groups to receive, as given by "log group" in the ruleset. Each group has
 # its own kernel buffer and is received in its own thread. Only one process can

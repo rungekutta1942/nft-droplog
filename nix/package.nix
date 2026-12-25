@@ -1,4 +1,8 @@
-{ lib, buildGoModule }:
+{
+  lib,
+  buildGoModule,
+  sqlite,
+}:
 
 buildGoModule (finalAttrs: {
   pname = "nft-droplog";
@@ -10,15 +14,19 @@ buildGoModule (finalAttrs: {
       ../go.mod
       ../go.sum
       ../contrib
+      ../example.toml # read by a test
       (lib.fileset.fileFilter (file: file.hasExt "go") ../.)
     ];
   };
-  vendorHash = "sha256-RLtl07ItgD0520wmC5Fs9cQmkvTH4iB+MVySXkdTsB4=";
+  vendorHash = "sha256-tn+FVveoU5j+PDChxq1LENW9i4JNDaAHF28W2vjpPwA=";
+
+  nativeCheckInputs = [ sqlite ];
 
   env.CGO_ENABLED = 0;
   ldflags = [
     "-s"
     "-X main.version=${finalAttrs.version}"
+    "-X main.sqliteProgram=${lib.getExe sqlite}"
   ];
 
   # The module uses this unit too, so that both ways to install the daemon run it

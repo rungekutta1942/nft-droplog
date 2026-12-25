@@ -7,6 +7,8 @@ import (
 	"strings"
 )
 
+// Protocol numbers assigned by IANA. IPv6 uses the same numbers for its extension
+// headers.
 const (
 	protoHopByHop = 0
 	protoICMP     = 1
@@ -75,6 +77,8 @@ func parseIPv4(b []byte) packet {
 	return p
 }
 
+// parseIPv6 follows the extension headers to the transport header. If the data ends
+// before the transport header, Proto is the last type found.
 func parseIPv6(b []byte) packet {
 	const header = 40
 	if len(b) < header {
@@ -125,6 +129,8 @@ func isIPv6Extension(proto uint8) bool {
 	return false
 }
 
+// parseTransport reads the ports, or the type and code of an ICMP message. All
+// protocols with ports have them in the first 4 bytes.
 func (p *packet) parseTransport(b []byte) {
 	switch p.Proto {
 	case protoTCP, protoUDP, protoDCCP, protoSCTP, protoUDPLite:
@@ -146,6 +152,7 @@ func (p *packet) parseTransport(b []byte) {
 	}
 }
 
+// protoName returns the number itself for a protocol that is not listed.
 func protoName(proto uint8) string {
 	switch proto {
 	case protoICMP:

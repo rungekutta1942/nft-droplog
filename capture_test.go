@@ -88,7 +88,7 @@ func BenchmarkForgedSources(b *testing.B) { benchmark(b, true) }
 
 func benchmark(b *testing.B, forged bool) {
 	c := newTestCapture()
-	table := newFlowTable(time.Minute, 100000, (&geoTable{}).country, newStats("test", nil))
+	table := newFlowTable(time.Minute, 100000, (&geoTable{}).country, newStats(nil))
 	payload := ipv4(protoTCP, 0, tcp(1234, 443, 2))
 	message := logMessage(logged{"geoip", 0, payload})
 	source := message[len(message)-len(payload)+12:]

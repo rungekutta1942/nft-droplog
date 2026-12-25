@@ -5,10 +5,6 @@ import (
 	"net/netip"
 	"testing"
 	"time"
-
-	"github.com/prometheus/client_golang/prometheus"
-	"github.com/prometheus/client_golang/prometheus/testutil"
-	"strings"
 )
 
 var start = time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
@@ -20,7 +16,7 @@ func newTestTable(max int) *flowTable {
 		}
 		return unknownCountry
 	}
-	return newFlowTable(time.Minute, max, country, newStats("test", []uint16{8080}))
+	return newFlowTable(time.Minute, max, country, newStats([]uint16{8080}))
 }
 
 func drop(reason string, at time.Duration, source int, dport uint16) *record {
@@ -123,32 +119,5 @@ func TestRestoreKeepsEveryPacketWithinTheLimit(t *testing.T) {
 	stored := totalPackets(table.take())
 	if table.discardedPackets == 0 || stored+table.discardedPackets != 1000 {
 		t.Errorf("got %d stored and %d discarded packets, want a total of 1000", stored, table.discardedPackets)
-	}
-}
-
-func TestMetrics(t *testing.T) {
-	table := newTestTable(1)
-	registry := prometheus.NewPedanticRegistry()
-	registry.MustRegister(table.stats)
-	for i := range 3 {
-		table.add(drop("geoip", 0, i, 443))
-	}
-	table.add(drop("geoip", 0, 1, 8080))
-	table.add(drop("geoip", 0, 1, 50000))
-
-	const format = `
-# HELP test_packets_total Dropped packets by log prefix, interface and source country.
-# TYPE test_packets_total counter
-test_packets_total{country="NO",country_name="Norway",family="ipv4",interface="wan0",proto="tcp",reason="geoip"} %d
-# HELP test_port_packets_total Dropped packets by destination port. Ports from 1024 up that are not configured share the port "other".
-# TYPE test_port_packets_total counter
-test_port_packets_total{interface="wan0",port="443",proto="tcp"} %d
-test_port_packets_total{interface="wan0",port="8080",proto="tcp"} %d
-test_port_packets_total{interface="wan0",port="other",proto="tcp"} %d
-`
-	for _, want := range []string{fmt.Sprintf(format, 0, 0, 0, 0), fmt.Sprintf(format, 5, 3, 1, 1)} {
-		if err := testutil.GatherAndCompare(registry, strings.NewReader(want), "test_packets_total", "test_port_packets_total"); err != nil {
-			t.Error(err)
-		}
 	}
 }

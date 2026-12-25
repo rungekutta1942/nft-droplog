@@ -260,4 +260,7 @@ var countryNames = map[string]string{
 	"ZA": "South Africa",
 	"ZM": "Zambia",
 	"ZW": "Zimbabwe",
+
+	// Not in ISO 3166-1. Country data uses it for addresses without a country.
+	"ZZ": "Unallocated or reserved",
 }

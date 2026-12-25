@@ -10,8 +10,10 @@ Type=notify-reload
 ExecStart=/usr/local/bin/nft-droplog run
 Restart=always
 RestartSec=2
-# The daemon writes the flows in memory to disk when it stops.
+# The daemon writes the flows in memory to disk when it stops. Only the daemon
+# receives the signal, so that an sqlite3 process that is writing can finish.
 TimeoutStopSec=60
+KillMode=mixed
 
 # During a flood, forwarding packets matters more than recording them.
 CPUWeight=50
