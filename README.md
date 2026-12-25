@@ -20,6 +20,7 @@ The daemon has no influence on the firewall. The ruleset drops the same packets 
 - Linux with nftables
 - systemd 253 or later, for example Debian 13
 - An NFLOG group that no other program uses, because only one program can receive a group. The default is group 100.
+- Optional: [geoip-nft](https://github.com/rungekutta1942/geoip-nft), to show the country of each source address (see [Country data](#country-data))
 
 ## Installation
 
@@ -341,13 +342,65 @@ $ for db in $(sudo sh -c 'ls /var/lib/nft-droplog/drops-*.db'); do
 
 ## Country data
 
-By default, every country is `unknown`. To show countries, install [geoip-nft](https://github.com/rungekutta1942/geoip-nft), which downloads the free address database of DB-IP. After it has fetched its data, add this line to `/etc/nft-droplog.toml` above `[store]`, and restart the service:
+To show the country of each source address, `nft-droplog` needs the address data that [geoip-nft](https://github.com/rungekutta1942/geoip-nft) downloads. Without it, every country is `unknown`, and everything else works as described.
 
-```toml
-ranges_file = "/run/nft-droplog/geoip-nft/ranges.csv"
+`geoip-nft` consists of two services:
+
+- **Fetch** downloads the address ranges of all countries once a week. `nft-droplog` needs this service.
+- **Load** copies the ranges of selected countries into the nftables ruleset, for rules that block or allow traffic by country. `nft-droplog` does not need this service. If you use it, the metrics and the firewall rules are based on the same data.
+
+### Debian and other distributions
+
+1. Install the `geoip-nft` package or archive as described in its README. The rest of its setup is only needed for the load service. The default configuration is sufficient, because its `countries` setting does not restrict the downloaded data.
+2. If you do not use the load service, mask it. The fetch service starts it after each download, and it would fail without the maps that it expects in the ruleset:
+
+   ```sh
+   sudo systemctl mask geoip-nft-load.service
+   ```
+
+   If this command reports that the file already exists, the unit was installed from the archive. Delete `/etc/systemd/system/geoip-nft-load.service` instead, and run `sudo systemctl daemon-reload`.
+
+3. Enable the weekly download, and run the first one now:
+
+   ```sh
+   sudo systemctl enable --now geoip-nft-fetch.timer
+   sudo systemctl start geoip-nft-fetch.service
+   ```
+
+4. Add this line to `/etc/nft-droplog.toml` above `[store]`. The systemd unit of `nft-droplog` makes the data available under this path:
+
+   ```toml
+   ranges_file = "/run/nft-droplog/geoip-nft/ranges.csv"
+   ```
+
+5. Restart `nft-droplog`, and verify that the number of address ranges is above 0:
+
+   ```sh
+   sudo systemctl restart nft-droplog.service
+   curl -s http://localhost:9101/metrics | grep ^nft_droplog_country_ranges
+   ```
+
+The restart is only necessary after the first download. Later downloads are loaded within 5 minutes.
+
+### NixOS
+
+Add `geoip-nft` as an input, as described in its README, and extend the configuration of the machine:
+
+```nix
+imports = [ inputs.geoip-nft.nixosModules.default ];
+
+services.geoip-nft = {
+  enable = true;
+  # Required, but has no effect on the data that nft-droplog reads.
+  settings.countries = [ "NO" ];
+};
+# Remove this line if the ruleset contains the maps of geoip-nft.
+systemd.services.geoip-nft-load.enable = false;
+
+services.nft-droplog.settings.ranges_file = "/run/nft-droplog/geoip-nft/ranges.csv";
 ```
 
-The systemd unit makes the data of `geoip-nft` available under that path. `nft-droplog` loads new data within 5 minutes, without a restart.
+The first download starts about 10 seconds after the configuration is activated. Restart `nft-droplog.service` once after it has finished.
 
 ## Overload and failures
 
@@ -385,7 +438,7 @@ ulogd is the usual program for receiving NFLOG packets and can also store them i
 - It writes to disk once every 5 minutes. The SQLite output of ulogd writes each packet in a transaction of its own, which limits it to a few hundred packets per second unless the database is in RAM.
 - It records more packets during a flood, as shown under [Throughput](#throughput), and reports how many it missed.
 - It deletes old databases. With ulogd, this needs a separate job.
-- It adds the country of the source address.
+- It adds the country of the source address, with the data of `geoip-nft`.
 
 Use ulogd if you need each packet as a separate row, other output formats such as PCAP, JSON or PostgreSQL, or connection tracking events. Both can run at the same time with different NFLOG groups.
 
