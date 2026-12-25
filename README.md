@@ -11,13 +11,13 @@ The metrics answer questions such as how many packets are dropped, by which rule
 3. The daemon increases the counters for Prometheus and adds the packet to a flow in memory.
 4. Every 5 minutes, it writes the flows to a SQLite database. Each day has its own file.
 
-A *flow* consists of the packets that arrive within the same minute and have the same reason, interface, source, destination, protocol and destination port. It is stored as one row with the number of packets and bytes, and the times of the first and last packet. A source that sends 10,000 packets to one port in a minute therefore uses one row instead of 10,000.
+A *flow* consists of the packets that arrive within the same minute and have the same reason, interface, source, destination, protocol and destination port, or ICMP type and code. It is stored as one row with the number of packets and bytes, and the times of the first and last packet. A source that sends 10,000 packets to one port in a minute uses one row.
 
-The daemon has no influence on the firewall. The ruleset drops the same packets whether or not the daemon is running.
+The daemon does not modify the ruleset, which drops the same packets whether or not the daemon is running.
 
 ## Requirements
 
-- Linux with nftables
+- Linux with nftables. The kernel needs the options `CONFIG_NFT_LOG` and `CONFIG_NETFILTER_NETLINK_LOG`, which the kernels of common distributions include. `nft-droplog` has been tested with Linux 6.12 and 6.18.
 - systemd 253 or later, for example Debian 13
 - The `sqlite3` command-line program, version 3.37 or later. The packages for Debian and NixOS install it as a dependency.
 - An NFLOG group that no other program uses, because only one program can receive a group. The default is group 100.
@@ -33,7 +33,7 @@ Download the package for your architecture (`amd64` or `arm64`) from the [releas
 sudo apt install ./nft-droplog_*_amd64.deb
 ```
 
-Then continue with [Configuration](#configuration). To upgrade, install the newer package in the same way. `apt remove` keeps the databases, and `apt purge` deletes them.
+Then continue with [Configuration](#configuration). To upgrade, install the newer package in the same way. If apt prompts about `/etc/nft-droplog.toml`, answer `N` to keep your version. `apt remove` keeps the databases, and `apt purge` deletes them.
 
 ### NixOS
 
@@ -67,6 +67,8 @@ sudo install -m 644 example.toml /etc/nft-droplog.toml
 sudo install -m 644 systemd/nft-droplog.service /etc/systemd/system/
 sudo systemctl daemon-reload
 ```
+
+Then continue with [Configuration](#configuration). To upgrade, repeat these steps without installing `example.toml`, which would overwrite your configuration, and restart the service.
 
 ## Configuration
 
@@ -104,7 +106,7 @@ This ruleset is for a web server that accepts HTTPS from everywhere and SSH only
 
 - `blocklist`: packets from the addresses in a blocklist
 - `ssh`: SSH connections from any other network
-- `default`: everything else that no rule accepts
+- `default`: everything else that no rule accepts, except packets that connection tracking considers invalid, which are dropped without logging
 
 ```
 table inet filter {
@@ -133,13 +135,13 @@ table inet filter {
 }
 ```
 
-The last two rules work as a pair, which the next section explains. The example output further down was recorded with this ruleset. Its addresses are reserved for documentation, and the countries are made up.
+The last two rules work as a pair, which the next section explains. To keep the example short, the other two log rules have no rate limit, although a flood can match them as well. The example output further down was recorded with this ruleset. Its addresses are reserved for documentation, and the countries are made up.
 
 ### Rate limit
 
 Logging a packet takes the kernel longer than dropping it. If a flood of packets matches a rule that logs every packet, the firewall can handle less than half as many packets as without logging.
 
-Limit the logging in every rule that a flood can match. This takes two rules, as at the end of the example:
+Limit the logging in every rule that a flood can match. This takes two rules, as for `default` in the example:
 
 ```
 limit rate 200000/second burst 5000 packets log prefix "default" group 100 snaplen 64
@@ -171,7 +173,7 @@ These metrics describe the dropped packets:
 | `nft_droplog_bytes_total` | Bytes, with the same labels |
 | `nft_droplog_port_packets_total` | Packets by `interface`, `proto` and destination `port` |
 
-Ports from 1024 up are combined under `port="other"`, except for a list of commonly probed ports, which the setting `ports` can replace. This limits the number of time series.
+To limit the number of time series, ports from 1024 up are combined under `port="other"`, except for a list of commonly probed ports, which the setting `ports` can replace. Protocols other than TCP, UDP, ICMP, ICMPv6, IGMP and GRE are combined under `proto="other"`.
 
 These metrics describe the daemon itself. The last column shows what to look for:
 
@@ -191,7 +193,7 @@ A new time series starts at 0 in the first scrape and has its actual value from 
 
 ### Example output
 
-This is an excerpt for the example ruleset, without the byte counters and most of the ports:
+This is an excerpt for the example ruleset, without the byte counters, the time of the last write and most of the ports:
 
 ```console
 $ curl -s http://localhost:9101/metrics | grep ^nft_droplog
@@ -215,8 +217,6 @@ nft_droplog_records_lost_total{group="100"} 0
 nft_droplog_records_total{group="100"} 618
 ```
 
-The first `packets_total` line shows that 27 TCP packets from Brazil were dropped because their source was in the blocklist.
-
 ### PromQL examples
 
 | Question | PromQL |
@@ -235,7 +235,7 @@ groups:
   - name: nft-droplog
     rules:
       - alert: FirewallDropRateHigh
-        expr: sum by (instance, reason) (rate(nft_droplog_packets_total[1m])) > 100
+        expr: sum by (instance, reason) (rate(nft_droplog_packets_total[5m])) > 100
         for: 2m
       # The daemon missed logged packets, so the other metrics are too low.
       - alert: DropRecordsLost
@@ -269,16 +269,16 @@ Each database has one table, `drops`, with one row for each flow:
 | `packets`, `bytes` | Number of packets, and the sum of their sizes including the IP header |
 | `reason` | Log prefix of the rule |
 | `interface` | Interface on which the packets arrived, empty for packets sent by the host itself |
-| `country` | Country code of the source address |
+| `country` | Country code of the source address, or `unknown` |
 | `proto` | Protocol: `tcp`, `udp`, `icmp`, `icmpv6`, `igmp`, `gre` or the protocol number |
 | `src`, `dst` | Source and destination address |
 | `sport` | Source port of the first packet |
 | `dport` | Destination port |
 | `icmp_type`, `icmp_code` | ICMP or ICMPv6 type and code |
-| `tcp_flags` | All TCP flags that occurred in the flow |
+| `tcp_flags` | All TCP flags that occurred in the flow, for example `SYN,ACK` |
 | `mac` | Source MAC address of the first packet |
 
-Columns that do not apply to a packet are NULL, for example the ports of an ICMP packet. The addresses and ports are also NULL if there were too many flows to store them (see [Overload and failures](#overload-and-failures)).
+Columns that do not apply to a packet are NULL, for example the ports of an ICMP packet. The IP and MAC addresses, ports, and ICMP type and code are also NULL if there were too many flows to store them (see [Overload and failures](#overload-and-failures)).
 
 The MAC address belongs to the device that sent the packet on the directly connected network. For packets from the internet, this is the router of the provider and not the original sender. The column is therefore mainly useful on internal networks, for example to find the device that sends from a forged IP address. It is NULL on interfaces without MAC addresses, such as PPP and WireGuard.
 
@@ -343,12 +343,12 @@ $ for db in $(sudo sh -c 'ls /var/lib/nft-droplog/drops-*.db'); do
 
 ## Country data
 
-To show the country of each source address, `nft-droplog` needs the address data that [geoip-nft](https://github.com/rungekutta1942/geoip-nft) downloads. Without it, every country is `unknown`, and everything else works as described.
+To show the country of each source address, `nft-droplog` needs the address data that [geoip-nft](https://github.com/rungekutta1942/geoip-nft) downloads. Without it, every country is `unknown`.
 
 `geoip-nft` consists of two services:
 
 - **Fetch** downloads the address ranges of all countries once a week. `nft-droplog` needs this service.
-- **Load** copies the ranges of selected countries into the nftables ruleset, for rules that block or allow traffic by country. `nft-droplog` does not need this service. If you use it, the metrics and the firewall rules are based on the same data.
+- **Load** copies the ranges of selected countries into the nftables ruleset, for rules that block or allow traffic by country. `nft-droplog` does not need this service.
 
 ### Debian and other distributions
 
@@ -408,22 +408,22 @@ The first download starts about 10 seconds after the configuration is activated.
 
 ## Overload and failures
 
-The daemon uses at most two CPU cores and 512 MB of memory. It handles overload and failures as follows:
+The daemon uses at most two CPU cores and, during a write, a third one for `sqlite3`. Together they use at most 512 MB of memory. The daemon handles overload and failures as follows:
 
 | Situation | Effect |
 |---|---|
 | More than 100,000 flows between two writes (`max_flows`) | Further packets are stored without addresses and ports. The metrics are not affected. |
-| A flood matches one rule | The flows of one reason can use only half of `max_flows`, so packets with other reasons are still stored in full. |
+| A flood matches one rule | The flows of one reason can use only half of `max_flows`. Further packets with that reason are stored without addresses and ports, and packets with other reasons are still stored in full. |
 | Packets arrive faster than the daemon can receive them | The excess packets are missing from the metrics and the databases, and `nft_droplog_records_lost_total` counts them. The firewall still drops them. |
-| The disk is full or fails | The flows stay in memory and are written when the disk is available again. The metrics are not affected. |
-| The host crashes | The flows since the last write are lost. A normal shutdown writes them first. |
+| The disk is full or fails | The flows stay in memory, within the limit of `max_flows`, and are written when the disk is available again. The metrics are not affected. |
+| The host or the daemon crashes | The flows since the last write are lost. A normal shutdown writes them first. |
 | A database is damaged | The file is renamed, and a new one is created. |
 
 A flood makes each write larger, but does not cause more writes. With the default settings, a permanent flood from forged addresses can fill about 3 GB a day, and older databases are then deleted before the 90 days have passed.
 
 ### Throughput
 
-The flood test of this repository sends UDP packets from forged addresses, on four CPUs of a virtual machine, to a firewall that drops all of them. The absolute numbers depend on the hardware:
+The flood test of this repository sends UDP packets from forged addresses, on four CPUs of a virtual machine, to a firewall that drops all of them. The daemon runs on two other CPUs:
 
 | Setup | Packets dropped per second | Packets recorded per second |
 |---|---|---|
@@ -433,16 +433,16 @@ The flood test of this repository sends UDP packets from forged addresses, on fo
 
 Recorded packets are included in the metrics. Because of the forged addresses, almost every packet is a new flow. Most of them therefore exceed `max_flows` and are stored without addresses and ports.
 
-The more packets are recorded, the more time the kernel spends on logging, and the fewer packets it can drop. With the [rate limit](#rate-limit), the firewall retains most of its capacity.
+Without the rate limit, the daemon missed up to 16% of the logged packets in some runs. With it, the daemon missed none and used 0.6 CPU cores. Four cores instead of two did not increase the number of recorded packets in either case, because each NFLOG group has a single queue in the kernel and is received by a single thread.
 
 ## Comparison with ulogd
 
 [ulogd](https://www.netfilter.org/projects/ulogd/) is the usual program for receiving NFLOG packets and can also store them in SQLite. `nft-droplog` is significantly more efficient, because it does not write a row for every packet:
 
 - **ulogd** inserts one row per packet, each in a transaction of its own. On a disk, this limits it to a few hundred packets per second, so the database has to be in RAM to keep up with more.
-- **`nft-droplog`** combines the packets into flows in memory and writes one row per flow, all together every 5 minutes. The number of packets in a flow does not affect the amount of data written, so the database can be on a disk.
+- **`nft-droplog`** combines the packets into flows in memory and writes one row per flow, all in one transaction every 5 minutes. The database can therefore be on a disk.
 
-In the [throughput test](#throughput), ulogd recorded 87,000 packets per second with its database in RAM. `nft-droplog` recorded 1.0 million, about 11 times as many. With the rate limit of 200,000 per second, it still recorded more than twice as many as ulogd, and the firewall dropped 2.4 million packets per second instead of 1.4 million.
+In the [throughput test](#throughput), ulogd recorded 87,000 packets per second with its database in RAM, and `nft-droplog` 1.0 million. With the rate limit, `nft-droplog` recorded 196,000, and the firewall dropped 2.4 million packets per second instead of 1.4 million.
 
 `nft-droplog` also has these advantages:
 
@@ -467,7 +467,7 @@ nix build -L .#flood  # measures the throughput of a flood
 
 The only Go module besides the standard library is `golang.org/x/sys`, for the netlink socket. The daemon writes to the databases through the `sqlite3` program of the distribution, so updates of SQLite do not require a new release of `nft-droplog`. The tests also need `sqlite3`.
 
-To make a release, set the version in `nix/package.nix` and push a matching tag, such as `v0.1.0`.
+To make a release, set the version in `nix/package.nix` and in the [NixOS example](#nixos) of this file, and push a matching tag, such as `v0.1.0`.
 
 ## Licence
 
