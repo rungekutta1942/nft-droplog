@@ -167,6 +167,7 @@ testers.runNixOSTest {
             machine.succeed(ns + f"nft -f {rulesets[rules]}")
             if recorder:
                 start_recorder(recorder)
+            flood_began = time.time()
             start_flood()
             time.sleep(1)
             packets, began = seen(), time.time()
@@ -176,6 +177,7 @@ testers.runNixOSTest {
             rate = (seen() - packets) / elapsed
             busy = (cpu("recorder") - busy) / elapsed if recorder else 0
             stop_flood()
+            duration = time.time() - flood_began
             time.sleep(1)
             stored = lost = combined = rss = 0
             if recorder == "ulogd":
@@ -187,7 +189,7 @@ testers.runNixOSTest {
                 machine.succeed("systemctl stop recorder")
                 machine.execute("systemctl reset-failed recorder")
             results.append(f"{threads} {'forged' if forged else 'fixed ':6} {rules:9} {str(recorder):10} "
-                           f"{rate / 1e3:8.0f} {stored / (SECONDS + 0.5) / 1e3:9.0f} {100 * lost / max(1, stored + lost):6.1f} {busy:6.2f} {combined / 1e6:9.2f} {rss:6.0f}")
+                           f"{rate / 1e3:8.0f} {stored / duration / 1e3:9.0f} {100 * lost / max(1, stored + lost):6.1f} {busy:6.2f} {combined / 1e6:9.2f} {rss:6.0f}")
 
     with subtest("the recorder starts during a flood"):
         configure(4, True)
