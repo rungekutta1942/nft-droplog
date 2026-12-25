@@ -395,7 +395,10 @@ services.geoip-nft = {
   # Required, but has no effect on the data that nft-droplog reads.
   settings.countries = [ "NO" ];
 };
-# Remove this line if the ruleset contains the maps of geoip-nft.
+
+# Disable the load service, which nft-droplog does not need. Without its maps in
+# the ruleset, the service would fail after each download. Omit this line if your
+# firewall rules use geoip-nft to block or allow traffic by country.
 systemd.services.geoip-nft-load.enable = false;
 
 services.nft-droplog.settings.ranges_file = "/run/nft-droplog/geoip-nft/ranges.csv";
