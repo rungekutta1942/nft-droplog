@@ -40,7 +40,7 @@ Then continue with [Configuration](#configuration). To upgrade, install the newe
 Add the flake as an input:
 
 ```nix
-inputs.nft-droplog.url = "github:rungekutta1942/nft-droplog/v0.1.0-rc2";
+inputs.nft-droplog.url = "github:rungekutta1942/nft-droplog/v0.1.0-rc3";
 ```
 
 Import the module in the configuration of the machine. `settings` accepts the same keys as [`example.toml`](example.toml) and is validated at build time. The module also starts the service, so only the [log rules](#log-rules) remain to be added.

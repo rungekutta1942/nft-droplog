@@ -6,7 +6,7 @@
 
 buildGoModule (finalAttrs: {
   pname = "nft-droplog";
-  version = "0.1.0-rc2";
+  version = "0.1.0-rc3";
 
   src = lib.fileset.toSource {
     root = ../.;
