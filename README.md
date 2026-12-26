@@ -455,7 +455,11 @@ Use ulogd if you need each packet as a separate row, other output formats such a
 
 ## Security
 
-The daemon parses data from hostile packets, so it runs as an unprivileged user in a systemd sandbox. Its only capability is `CAP_NET_ADMIN`, which NFLOG requires. Because this capability also permits changes to the network configuration, the daemon drops it once it has opened the NFLOG groups and before it processes any packets.
+The daemon parses data from hostile packets, so it runs as an unprivileged user in a systemd sandbox. It starts with a single capability, `CAP_NET_ADMIN`, which NFLOG requires. Because this capability also permits changes to the network configuration, the daemon drops it once it has opened the NFLOG groups and before it processes any packets.
+
+`sqlite3` runs as the same user in the same sandbox. It is only started after the capability has been dropped, so it does not inherit any capabilities. Its safe mode prevents SQL statements from running programs or opening other files.
+
+The published packages and the NixOS module contain a binary built without cgo. A binary built with cgo cannot drop the capability, and logs a message at startup.
 
 ## Development
 
