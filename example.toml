@@ -46,6 +46,7 @@
 # commit_interval = "5m"
 
 # Databases are deleted, oldest first, when they are older than retain_days or
-# when all databases together exceed retain_mb.
+# when all databases together exceed retain_mb. The newest database is always kept,
+# even if it exceeds retain_mb on its own.
 # retain_days = 90
 # retain_mb = 4096

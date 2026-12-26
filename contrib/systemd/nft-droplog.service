@@ -10,8 +10,9 @@ Type=notify-reload
 ExecStart=/usr/local/bin/nft-droplog run
 Restart=always
 RestartSec=2
-# The daemon writes the flows in memory to disk when it stops. Only the daemon
-# receives the signal, so that an sqlite3 process that is writing can finish.
+# The daemon writes the flows in memory to disk when it stops, and waits for up to
+# 40 seconds if a query has locked the database. Only the daemon receives the
+# signal, so that an sqlite3 process that is writing can finish.
 TimeoutStopSec=60
 KillMode=mixed
 
@@ -52,6 +53,8 @@ SystemCallArchitectures=native
 SystemCallErrorNumber=EPERM
 SystemCallFilter=@system-service
 SystemCallFilter=~@privileged @resources
+# The daemon drops its capability with this call after opening the NFLOG groups.
+SystemCallFilter=capset
 
 [Install]
 WantedBy=multi-user.target

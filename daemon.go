@@ -64,6 +64,9 @@ func runDaemon(ctx context.Context, c *Config) error {
 		defer capture.socket.Close()
 		d.captures = append(d.captures, capture)
 	}
+	if err := dropCapabilities(); err != nil {
+		logf("capabilities not dropped: %v", err)
+	}
 
 	parts := []func(context.Context) error{
 		func(ctx context.Context) error { return d.serveMetrics(ctx, listener) },
@@ -72,7 +75,9 @@ func runDaemon(ctx context.Context, c *Config) error {
 	for _, capture := range d.captures {
 		parts = append(parts, func(ctx context.Context) error { return capture.run(ctx, d.flows.add) })
 	}
-	return errors.Join(runParts(ctx, parts), d.commit())
+	err = runParts(ctx, parts)
+	d.store.lockWait = finalLockWait
+	return errors.Join(err, d.commit())
 }
 
 // runParts runs all parts at the same time and returns when all have returned. The
@@ -135,18 +140,19 @@ func (d *daemon) commitAndLog() {
 }
 
 // commit writes all flows and puts those that could not be written back in the
-// table. A database that cannot be deleted does not make the commit fail.
+// table. It deletes old databases even if writing failed, because that can free the
+// space that the next commit needs. A database that cannot be deleted does not make
+// the commit fail.
 func (d *daemon) commit() error {
 	unwritten, err := d.store.commit(d.flows.take())
 	d.flows.restore(unwritten)
-	if err != nil {
-		return err
+	if err == nil {
+		d.lastCommit.Store(time.Now().Unix())
 	}
-	d.lastCommit.Store(time.Now().Unix())
-	if err := d.store.prune(time.Now()); err != nil {
-		logf("old databases not deleted: %v", err)
+	if pruneErr := d.store.prune(time.Now()); pruneErr != nil {
+		logf("old databases not deleted: %v", pruneErr)
 	}
-	return nil
+	return err
 }
 
 // serveMetrics answers requests for the metrics until the context is cancelled.

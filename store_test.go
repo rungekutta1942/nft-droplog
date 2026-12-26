@@ -11,7 +11,7 @@ import (
 )
 
 func newTestStore(t *testing.T) *store {
-	return &store{dir: t.TempDir(), retainDays: 90, retainBytes: 1 << 30}
+	return &store{dir: t.TempDir(), retainDays: 90, retainBytes: 1 << 30, lockWait: 10 * time.Second}
 }
 
 func testFlows(records ...*record) []*flow {
@@ -24,7 +24,7 @@ func testFlows(records ...*record) []*flow {
 
 func query(t *testing.T, path, statement string) string {
 	t.Helper()
-	result, err := runSQLite(path, func(w io.Writer) { io.WriteString(w, statement+";") })
+	result, err := runSQLite(path, 10*time.Second, func(w io.Writer) { io.WriteString(w, statement+";") })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -90,7 +90,7 @@ func TestCommitWaitsForReader(t *testing.T) {
 	reading, finished := make(chan struct{}), make(chan struct{})
 	go func() {
 		defer close(finished)
-		runSQLite(path, func(w io.Writer) {
+		runSQLite(path, 0, func(w io.Writer) {
 			io.WriteString(w, "BEGIN; SELECT count(*) FROM drops;\n")
 			w.(*bufio.Writer).Flush()
 			time.Sleep(200 * time.Millisecond) // for sqlite3 to take the lock
@@ -99,6 +99,11 @@ func TestCommitWaitsForReader(t *testing.T) {
 		})
 	}()
 	<-reading
+	s.lockWait = 0
+	if unwritten, err := s.commit(testFlows(drop("geoip", 0, 2, 443))); err == nil || len(unwritten) != 1 {
+		t.Errorf("got %d unwritten flows and error %v, want 1 flow and an error", len(unwritten), err)
+	}
+	s.lockWait = 10 * time.Second
 	mustCommit(t, s, testFlows(drop("geoip", 0, 2, 443)))
 	<-finished
 	if n := query(t, path, "SELECT count(*) FROM drops"); n != "2" {

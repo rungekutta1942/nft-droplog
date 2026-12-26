@@ -282,7 +282,7 @@ Columns that do not apply to a packet are NULL, for example the ports of an ICMP
 
 The MAC address belongs to the device that sent the packet on the directly connected network. For packets from the internet, this is the router of the provider and not the original sender. The column is therefore mainly useful on internal networks, for example to find the device that sends from a forged IP address. It is NULL on interfaces without MAC addresses, such as PPP and WireGuard.
 
-Databases are deleted when they are older than 90 days or when all of them together exceed 4 GB, oldest first. Both limits are configurable.
+Databases are deleted when they are older than 90 days or when all of them together exceed 4 GB, oldest first. Both limits are configurable. The newest database is always kept, so the limit can be exceeded if a flood makes the database of one day larger than 4 GB.
 
 ### SQL examples
 
@@ -416,7 +416,7 @@ The daemon uses at most two CPU cores and, during a write, a third one for `sqli
 | A flood matches one rule | The flows of one reason can use only half of `max_flows`. Further packets with that reason are stored without addresses and ports, and packets with other reasons are still stored in full. |
 | Packets arrive faster than the daemon can receive them | The excess packets are missing from the metrics and the databases, and `nft_droplog_records_lost_total` counts them. The firewall still drops them. |
 | The disk is full or fails | The flows stay in memory, within the limit of `max_flows`, and are written when the disk is available again. The metrics are not affected. |
-| The host or the daemon crashes | The flows since the last write are lost. A normal shutdown writes them first. |
+| The host or the daemon crashes | The flows since the last write are lost. A normal shutdown writes them first. If a query has locked the database, the daemon waits for it for up to 40 seconds. |
 | A database is damaged | The file is renamed, and a new one is created. |
 
 A flood makes each write larger, but does not cause more writes. With the default settings, a permanent flood from forged addresses can fill about 3 GB a day, and older databases are then deleted before the 90 days have passed.
@@ -455,7 +455,7 @@ Use ulogd if you need each packet as a separate row, other output formats such a
 
 ## Security
 
-The daemon parses data from hostile packets, so it runs as an unprivileged user in a systemd sandbox. Its only capability is `CAP_NET_ADMIN`, which NFLOG requires. This capability also permits changes to the network configuration.
+The daemon parses data from hostile packets, so it runs as an unprivileged user in a systemd sandbox. Its only capability is `CAP_NET_ADMIN`, which NFLOG requires. Because this capability also permits changes to the network configuration, the daemon drops it once it has opened the NFLOG groups and before it processes any packets.
 
 ## Development
 

@@ -40,6 +40,16 @@ CREATE TABLE drops (
 // on.
 const dayFormat = "2006-01-02"
 
+const (
+	// A commit that fails is repeated at the next interval, so it does not have to
+	// wait for long.
+	defaultLockWait = 10 * time.Second
+	// The last commit cannot be repeated. Together with a commit that is in progress
+	// when the daemon is stopped, it has to end within TimeoutStopSec of the systemd
+	// unit.
+	finalLockWait = 40 * time.Second
+)
+
 // store writes flows to one SQLite database for each day. It opens the database
 // only for the duration of a commit, so that the files can be copied, moved or
 // deleted at any time.
@@ -47,10 +57,16 @@ type store struct {
 	dir         string
 	retainDays  int
 	retainBytes int64
+	lockWait    time.Duration // for a query of another process
 }
 
 func newStore(c StoreConfig) *store {
-	return &store{dir: c.Dir, retainDays: c.RetainDays, retainBytes: int64(c.RetainMB) << 20}
+	return &store{
+		dir:         c.Dir,
+		retainDays:  c.RetainDays,
+		retainBytes: int64(c.RetainMB) << 20,
+		lockWait:    defaultLockWait,
+	}
 }
 
 // commit writes the flows and returns those that it could not write.
@@ -76,14 +92,14 @@ func (s *store) writeDay(day string, flows []*flow) error {
 	sort.Slice(flows, func(i, j int) bool { return flows[i].First.Before(flows[j].First) })
 
 	path := filepath.Join(s.dir, "drops-"+day+".db")
-	err := write(path, flows)
+	err := s.write(path, flows)
 	if unusable(err) {
 		aside := filepath.Join(s.dir, "drops-"+day+"-replaced-"+time.Now().Format("150405")+".db")
 		if moveErr := moveDatabase(path, aside); moveErr != nil {
 			return errors.Join(err, moveErr)
 		}
 		logf("%s: %v; moved it to %s and started a new database", path, err, aside)
-		err = write(path, flows)
+		err = s.write(path, flows)
 	}
 	if err != nil {
 		return fmt.Errorf("%s: %w", path, err)
@@ -116,8 +132,8 @@ func moveDatabase(from, to string) error {
 
 // write adds flows to a database in one transaction and creates the database if it
 // does not exist.
-func write(path string, flows []*flow) error {
-	state, err := runSQLite(path, func(w io.Writer) {
+func (s *store) write(path string, flows []*flow) error {
+	state, err := runSQLite(path, s.lockWait, func(w io.Writer) {
 		io.WriteString(w, "SELECT (SELECT count(*) FROM sqlite_schema), (SELECT user_version FROM pragma_user_version);")
 	})
 	if err != nil {
@@ -129,7 +145,7 @@ func write(path string, flows []*flow) error {
 		return fmt.Errorf("%w: %s instead of %d", errSchemaVersion, version, schemaVersion)
 	}
 
-	_, err = runSQLite(path, func(w io.Writer) {
+	_, err = runSQLite(path, s.lockWait, func(w io.Writer) {
 		io.WriteString(w, "BEGIN IMMEDIATE;\n")
 		if isNew {
 			fmt.Fprintf(w, "%s;\nPRAGMA user_version = %d;\n", schema, schemaVersion)

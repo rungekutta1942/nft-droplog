@@ -15,16 +15,17 @@ import (
 var sqliteProgram = "sqlite3"
 
 // runSQLite runs the statements that script writes on the database at path, and
-// returns the output. It stops at the first error. If the statements end within a
+// returns the output. If a query of another process has locked the database, it
+// waits for up to lockWait. It stops at the first error. If the statements end within a
 // transaction, SQLite rolls the transaction back.
-func runSQLite(path string, script func(w io.Writer)) (string, error) {
+func runSQLite(path string, lockWait time.Duration, script func(w io.Writer)) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, sqliteProgram,
 		"-batch", "-bail",
 		"-safe",              // no statement can run a program or open another file
 		"-init", "/dev/null", // ignore ~/.sqliterc
-		"-cmd", ".timeout 10000", // wait for a query that is reading the database
+		"-cmd", fmt.Sprintf(".timeout %d", lockWait.Milliseconds()),
 		path)
 	var stdout, stderr strings.Builder
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
