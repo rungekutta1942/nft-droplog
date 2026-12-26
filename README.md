@@ -459,9 +459,15 @@ The daemon parses data from hostile packets, so it runs as an unprivileged user 
 
 `sqlite3` runs as the same user in the same sandbox. It is only started after the capability has been dropped, so it does not inherit any capabilities. Its safe mode prevents SQL statements from running programs or opening other files.
 
-The published packages and the NixOS module contain a binary built without cgo. A binary built with cgo cannot drop the capability, and logs a message at startup.
-
 ## Development
+
+Build the daemon without cgo, because it otherwise cannot drop its capability after startup:
+
+```sh
+CGO_ENABLED=0 go build
+```
+
+Run the tests:
 
 ```sh
 go test ./...
