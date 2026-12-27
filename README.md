@@ -165,6 +165,8 @@ table inet filter {
 
 The metrics are available at `http://localhost:9101/metrics`. To allow access from other machines, change `listen` in the configuration file. The endpoint has no authentication, so restrict access to it in the firewall.
 
+All metric names start with the value of the setting `metric_prefix`. This README uses the default, `nft_droplog`.
+
 These metrics describe the dropped packets:
 
 | Metric | Description |
